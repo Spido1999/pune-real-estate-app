@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 from PIL import Image
 import io
+from openai import OpenAI
 
 # ============================================================================
 # PAGE CONFIG & STYLING
@@ -356,12 +357,21 @@ def get_ai_floor_plans(project_name: str, units_count: int) -> Dict[str, str]:
 @st.cache_data
 def generate_ai_floor_plan_image(prompt: str, api_key: Optional[str] = None) -> Optional[str]:
     """
-    Generate floor plan image using AI API (DALL-E, Midjourney, or Stability AI)
+    Generate floor plan image using OpenAI DALL-E API
     
-    Example implementation with OpenAI DALL-E:
-    ```python
-    if api_key:
+    Returns the image URL or None if generation fails
+    """
+    try:
+        if not api_key:
+            # Try to get from Streamlit secrets
+            api_key = st.secrets.get("openai", {}).get("api_key")
+        
+        if not api_key:
+            st.error("🔑 OpenAI API key not configured. Please add it to .streamlit/secrets.toml")
+            return None
+        
         client = OpenAI(api_key=api_key)
+        
         response = client.images.generate(
             model="dall-e-3",
             prompt=prompt,
@@ -369,11 +379,11 @@ def generate_ai_floor_plan_image(prompt: str, api_key: Optional[str] = None) -> 
             quality="hd",
             n=1
         )
+        
         return response.data[0].url
-    ```
-    """
-    # For now, return placeholder. In production, call actual API
-    return None
+    except Exception as e:
+        st.error(f"❌ AI Image Generation Error: {str(e)}")
+        return None
 
 def render_floor_plans(project_data: Dict) -> None:
     """Render floor plans for a project with premium styling"""
@@ -400,8 +410,14 @@ def render_floor_plans(project_data: Dict) -> None:
             # Option to generate AI image
             if st.button(f"🎨 Generate AI Image", key=f"ai_gen_{key}_{project_data.get('id')}"):
                 with st.spinner(f"Generating {plan['name']} floor plan..."):
-                    # In production, call generate_ai_floor_plan_image(plan['prompt'], api_key)
-                    st.info(f"🤖 AI Generation for {plan['name']}:\n\nPrompt: {plan['prompt']}\n\nTo enable, add your API key in settings.")
+                    api_key = st.secrets.get("openai", {}).get("api_key")
+                    image_url = generate_ai_floor_plan_image(plan['prompt'], api_key)
+                    
+                    if image_url:
+                        st.success(f"✅ {plan['name']} floor plan generated!")
+                        st.image(image_url, caption=f"{plan['name']} - AI Generated", width=300)
+                    else:
+                        st.warning(f"Could not generate {plan['name']} floor plan. Check API configuration.")
 
 # ============================================================================
 # API FUNCTIONS - Fetch from reale.in
