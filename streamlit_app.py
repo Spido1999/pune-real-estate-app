@@ -1,6 +1,6 @@
 """
 Pune Real Estate Project Aggregator - Premium Version
-A luxury, full-stack web application to browse 13,282+ RERA-registered real estate projects
+A luxury, full-stack web application to browse live MahaRERA-registered real estate projects
 with AI-powered floor plan visualization and advanced filtering
 """
 
@@ -8,7 +8,7 @@ import streamlit as st
 import pandas as pd
 import requests
 import json
-from datetime import datetime
+from datetime import datetime, date, timedelta
 from typing import Optional, List, Dict, Any
 import sqlite3
 import os
@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image
 import io
 from openai import OpenAI
-from extended_projects import EXTENDED_SAMPLE_PROJECTS
+import maharera_data as md
 
 # ============================================================================
 # PAGE CONFIG & STYLING
@@ -422,106 +422,29 @@ def render_floor_plans(project_data: Dict) -> None:
 
 # ============================================================================
 # ============================================================================
-# API FUNCTIONS - Fetch from MahaRERA (via reale.in)
+# DATA LOADING WRAPPERS (MahaRERA portal via maharera_data.py)
 # ============================================================================
-@st.cache_data(ttl=3600)
-def fetch_maharera_projects(district: str = "Pune", limit: int = 100) -> List[Dict]:
-    """
-    Fetch projects from reale.in API (MahaRERA data aggregator)
-    
-    API: https://reale.in/data
-    - 13,000+ RERA-registered projects in India
-    - Real data aggregated from MahaRERA and state portals
-    - Free to use under CC BY 4.0 license
-    - Updates weekly
-    """
-    try:
-        # Try reale.in API with proper headers
-        url = "https://reale.in/api/v1/projects"
-        
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Accept": "application/json",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Referer": "https://reale.in/"
-        }
-        
-        params = {
-            "state": "MH",  # Maharashtra
-            "district": district.lower(),
-            "type": "residential",
-            "sort": "newest",
-            "page": "1"
-        }
-        
-        response = requests.get(
-            url, 
-            params=params, 
-            headers=headers, 
-            timeout=10,
-            allow_redirects=True
-        )
-        
-        # Check for errors
-        if response.status_code == 403:
-            st.warning("⚠️ API access forbidden. Trying alternative approach...")
-            # Fall back to empty list (will use sample data)
-            return []
-        
-        response.raise_for_status()
-        
-        data = response.json()
-        projects = data.get("projects", []) if isinstance(data, dict) else []
-        
-        if projects and len(projects) > 0:
-            return projects
-        else:
-            return []
-        
-    except requests.exceptions.RequestException as e:
-        st.warning(f"⚠️ Could not fetch from API: {str(e)}")
-        return []
-    except Exception as e:
-        st.warning(f"⚠️ Error loading projects: {str(e)}")
-        return []
+@st.cache_data(ttl=md.CACHE_TTL_SECONDS, show_spinner=False)
+def _cached_load(params: md.SearchParams, max_projects: int) -> md.LoadResult:
+    """In-memory 24h layer on top of the SQLite cache in maharera_data."""
+    return md.load_projects(params, max_projects)
 
-@st.cache_data(ttl=3600)
-def fetch_projects_from_api(district: str = "pune", limit: int = 100) -> List[Dict]:
-    """
-    Fetch projects from reale.in API (Fallback option)
-    API Docs: https://reale.in/data
-    """
-    try:
-        # Note: reale.in API endpoint (open data, CC BY 4.0)
-        url = f"https://reale.in/api/v1/projects"
-        params = {
-            "district": district,
-            "limit": limit,
-            "sortBy": "newest"
-        }
-        
-        response = requests.get(url, params=params, timeout=10)
-        response.raise_for_status()
-        
-        data = response.json()
-        return data.get("projects", []) if isinstance(data, dict) else data
-    except Exception as e:
-        st.warning(f"Could not fetch from live API: {str(e)}")
-        return []
+
+@st.cache_data(ttl=md.CACHE_TTL_SECONDS, show_spinner=False)
+def _cached_window(params: md.SearchParams, start: date, end: date, per_date: int) -> md.LoadResult:
+    return md.load_completing_between(params, start, end, per_date)
+
 
 def get_sample_data() -> pd.DataFrame:
-    """
-    Get enhanced sample data with 20+ REAL MahaRERA project names and details
-    When API is unavailable, this provides authentic project data
-    """
-    return pd.DataFrame(EXTENDED_SAMPLE_PROJECTS)
+    """Bundled offline sample (used only when the MahaRERA portal is unreachable)"""
+    return md.sample_result().df
 
 # ============================================================================
 # HELPER FUNCTIONS
 # ============================================================================
 def format_price(price: Optional[int]) -> str:
     """Format price in Indian Rupees"""
-    if not price:
+    if price is None or pd.isna(price) or not price:
         return "N/A"
     if price >= 10000000:
         return f"₹{price/10000000:.1f} Cr"
@@ -536,6 +459,9 @@ def get_category_badge(category: Optional[str]) -> str:
         "coming_launch": ("⏳ Coming Soon", "category-coming"),
         "under_construction": ("🏗️ Under Construction", "category-construction"),
         "ready_possession": ("✅ Ready Possession", "category-ready"),
+        "registered": ("📝 Registered", "category-new"),
+        "completed": ("✅ Completed", "category-ready"),
+        "revoked": ("⛔ Revoked", "category-coming"),
     }
     if category in badges:
         label, css_class = badges[category]
@@ -559,142 +485,156 @@ def days_until_completion(completion_date: Optional[str]) -> str:
         return "N/A"
 
 # ============================================================================
-# SIDEBAR - ADVANCED FILTERS
+# SIDEBAR - SERVER-SIDE (MahaRERA portal) FILTERS
 # ============================================================================
-st.sidebar.markdown("### 🔍 Advanced Search & Filters")
-st.sidebar.markdown("---")
+st.sidebar.markdown("### 🔍 MahaRERA Search")
 
-# Search options
-search_tab1, search_tab2 = st.sidebar.tabs(["By Location", "By Pincode"])
+with st.sidebar.form("portal_filters"):
+    district_name = st.selectbox("District", list(md.DISTRICTS.keys()), key="district_filter")
+    pincode_input = st.text_input("📮 Pincode", placeholder="e.g., 411033", max_chars=6, key="pincode_filter")
+    keyword_input = st.text_input("🔎 Project name", placeholder="e.g., Atulya", key="keyword_filter")
+    status_choice = st.radio("Registration", ["Registered", "Revoked"], horizontal=True, key="reg_status_filter")
 
-with search_tab1:
-    # Locality filter
-    localities = ["All Localities", "Hinjewadi", "Koregaon Park", "Viman Nagar", "Bavdhan", 
-                  "Camp", "Baner", "Wakad", "Whitefield", "Magarpatta", "NIBM", "Kondhwa", 
-                  "Undri", "Hadapsar", "Fursungi"]
-    selected_locality = st.selectbox("Select Locality", localities, key="locality_filter")
-    filter_locality = None if selected_locality == "All Localities" else selected_locality
+    st.markdown("**📅 Completion date**")
+    date_mode = st.radio(
+        "Completion filter",
+        ["Any", "On or before date", "Exactly on date"],
+        key="date_mode_filter",
+        label_visibility="collapsed",
+        help="The portal stores one completion date per project. 'On or before' queries each "
+             "month-end up to the chosen date (most projects use month-end dates).",
+    )
+    completion_date = st.date_input("Date", value=date.today() + timedelta(days=365), key="completion_date_filter")
 
-with search_tab2:
-    # Pincode search
-    pincode_input = st.text_input("🔍 Search by Pincode", placeholder="e.g., 411057", key="pincode_filter")
-    # Common Pune pincodes reference
-    with st.expander("📌 Common Pune Pincodes"):
-        st.markdown("""
-        - **411001**: Camp, Koregaon Park
-        - **411006**: Baner, Aundh
-        - **411029**: Undri, Kondhwa
-        - **411038**: Hadapsar
-        - **411057**: Hinjewadi
-        - **411004**: Viman Nagar
-        """)
+    max_projects = st.select_slider(
+        "Projects to load", options=[500, 1000, 2000, 3000, 5000], value=1000, key="max_projects_filter",
+        help="The portal serves up to 5,000 results per search; narrow by pincode for complete coverage.",
+    )
+    st.form_submit_button("🔍 Search MahaRERA", use_container_width=True)
 
-st.sidebar.markdown("---")
+pincode_clean = pincode_input.strip()
+if pincode_clean and not (pincode_clean.isdigit() and len(pincode_clean) == 6):
+    st.sidebar.error("Pincode must be 6 digits.")
+    pincode_clean = ""
 
-# Category filter
-st.sidebar.markdown("**Project Status**")
-categories = {
-    "All Categories": None,
-    "🆕 New Launch": "new_launch",
-    "⏳ Coming Soon": "coming_launch",
-    "🏗️ Under Construction": "under_construction",
-    "✅ Ready Possession": "ready_possession"
-}
-selected_category = st.sidebar.selectbox("Status", list(categories.keys()), key="category_filter")
-filter_category = categories[selected_category]
-
-st.sidebar.markdown("---")
-
-# Price range filter
-st.sidebar.markdown("**Price Range**")
-price_range = st.sidebar.slider(
-    "Price (₹ Crores)",
-    min_value=0,
-    max_value=50,
-    value=(0, 50),
-    step=5,
-    key="price_filter"
+search_params = md.SearchParams(
+    district_id=md.DISTRICTS[district_name],
+    pincode=pincode_clean,
+    keyword=keyword_input.strip(),
+    revoked=(status_choice == "Revoked"),
+    completion_date=completion_date.isoformat() if date_mode == "Exactly on date" else "",
 )
-min_price = price_range[0] * 10000000
-max_price = price_range[1] * 10000000
 
+if st.sidebar.button("🔄 Refresh data now", use_container_width=True):
+    st.cache_data.clear()
+    if md.DB_PATH.exists():
+        md.DB_PATH.unlink()
+
+# ============================================================================
+# DATA LOADING (cached 24h; portal -> SQLite cache -> stale cache -> sample)
+# ============================================================================
+with st.spinner("Loading projects from MahaRERA (first load of a large search can take ~30-60s)..."):
+    if date_mode == "On or before date":
+        window_start = date.today() - timedelta(days=90)
+        load_result = _cached_window(search_params, window_start, completion_date, 300)
+    else:
+        load_result = _cached_load(search_params, max_projects)
+
+df = load_result.df
+for warning_text in load_result.warnings:
+    st.warning(f"⚠️ {warning_text}")
+
+# ============================================================================
+# SIDEBAR - CLIENT-SIDE FILTERS (applied to the loaded projects)
+# ============================================================================
 st.sidebar.markdown("---")
+st.sidebar.markdown("### 🎛️ Refine results")
 
-# Property type filter
-st.sidebar.markdown("**Property Type**")
-property_types = ["All Types", "Residential", "Commercial", "Mixed-Use"]
-selected_type = st.sidebar.selectbox("Type", property_types, key="type_filter")
-filter_type = None if selected_type == "All Types" else selected_type.lower()
+taluka_options = sorted(t for t in df["locality"].dropna().unique() if t)
+selected_talukas = st.sidebar.multiselect("Taluka / Locality", taluka_options, key="taluka_filter")
 
-st.sidebar.markdown("---")
+category_labels = {"registered": "Registered", "under_construction": "Under Construction",
+                   "completed": "Completed", "revoked": "Revoked"}
+category_options = [c for c in category_labels if c in set(df["category"].dropna())]
+selected_categories = st.sidebar.multiselect(
+    "Project status", category_options, format_func=lambda c: category_labels[c], key="category_filter")
 
-# Sort options
-st.sidebar.markdown("**Sort Results**")
+type_options = sorted(t for t in df["type"].dropna().unique() if t and t != "unknown")
+selected_types = []
+if type_options:
+    selected_types = st.sidebar.multiselect("Project type", [t.title() for t in type_options], key="type_filter")
+    selected_types = [t.lower() for t in selected_types]
+
+has_price_data = bool((pd.to_numeric(df["minPrice"], errors="coerce").fillna(0) > 0).any())
+price_min = price_max = None
+if has_price_data:
+    price_range = st.sidebar.slider("Price (₹ Crores)", 0, 50, (0, 50), step=1, key="price_filter")
+    price_min = price_range[0] * 10000000 or None
+    price_max = price_range[1] * 10000000 if price_range[1] < 50 else None
+else:
+    st.sidebar.caption("💰 Price & property type are not published in the MahaRERA listing, so those filters appear only when the data has them.")
+
+keyword_refine = st.sidebar.text_input("Builder / project keyword", placeholder="e.g., Lodha", key="refine_keyword")
+
 sort_options = {
-    "🆕 Newest": "newest",
-    "💰 Price (Low to High)": "price_asc",
-    "💎 Price (High to Low)": "price_desc",
-    "🏢 Units Available": "available"
+    "🕒 Recently modified": ("updatedAt", False),
+    "🔤 Project name (A-Z)": ("name", True),
+    "🏢 Builder (A-Z)": ("builderName", True),
+    "📅 Completion date": ("completionDate", True),
+    "💰 Price (Low to High)": ("minPrice", True),
 }
-selected_sort = st.sidebar.selectbox("Sort By", list(sort_options.keys()), key="sort_filter")
-
-# Results per page
-st.sidebar.markdown("**Display Options**")
+selected_sort = st.sidebar.selectbox("Sort by", list(sort_options.keys()), key="sort_filter")
 results_per_page = st.sidebar.slider("Projects per page", 5, 50, 12, key="per_page_filter")
 
 st.sidebar.markdown("---")
-st.sidebar.markdown("""
+st.sidebar.markdown(f"""
 ### 📊 Information
-- **Data Source**: reale.in (CC BY 4.0)
-- **Updated**: Weekly
-- **Projects**: 13,282+
-- **Coverage**: All Pune RERA zones
+- **Source**: MahaRERA official portal
+- **Cache**: 24 hours
+- **Loaded**: {len(df):,} of {load_result.total_available:,} matching
 - **Privacy**: No personal data stored
 """)
+
+filtered_df = md.apply_filters(df, md.ClientFilters(
+    keyword=keyword_refine,
+    talukas=tuple(selected_talukas),
+    categories=tuple(selected_categories),
+    types=tuple(selected_types),
+    min_price=price_min,
+    max_price=price_max,
+))
+sort_col, sort_asc = sort_options[selected_sort]
+if sort_col in filtered_df.columns:
+    filtered_df = filtered_df.sort_values(sort_col, ascending=sort_asc, na_position="last")
 
 # ============================================================================
 # MAIN CONTENT - PREMIUM HEADER
 # ============================================================================
-st.markdown("""
+total_label = f"{load_result.total_available:,}"
+st.markdown(f"""
 <div class="main-header">
     <h1>🏢 Pune Premium Real Estate</h1>
-    <p>Discover 13,282+ RERA-registered luxury properties across Pune</p>
+    <p>Live from the official MahaRERA portal — {total_label} projects match your search</p>
 </div>
 """, unsafe_allow_html=True)
 
-# Key metrics
-metrics_col1, metrics_col2, metrics_col3, metrics_col4 = st.columns(4)
-with metrics_col1:
-    st.markdown("""
-    <div class="metric-card">
-        <div class="metric-label">📍 Total Projects</div>
-        <div class="metric-value">13,282+</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-with metrics_col2:
-    st.markdown("""
-    <div class="metric-card">
-        <div class="metric-label">🏗️ Under Construction</div>
-        <div class="metric-value">4,250+</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-with metrics_col3:
-    st.markdown("""
-    <div class="metric-card">
-        <div class="metric-label">💰 Avg Price Range</div>
-        <div class="metric-value">₹5-25 Cr</div>
-    </div>
-    """, unsafe_allow_html=True)
-
-with metrics_col4:
-    st.markdown("""
-    <div class="metric-card">
-        <div class="metric-label">🌟 Premium Projects</div>
-        <div class="metric-value">892</div>
-    </div>
-    """, unsafe_allow_html=True)
+# Key metrics (computed from the loaded data)
+under_construction_count = int((df["category"] == "under_construction").sum())
+builders_count = int(df["builderName"].replace("", pd.NA).nunique())
+metric_items = [
+    ("📍 Matching on MahaRERA", total_label),
+    ("📥 Loaded", f"{len(df):,}"),
+    ("🏗️ Under Construction (loaded)", f"{under_construction_count:,}"),
+    ("🏢 Promoters (loaded)", f"{builders_count:,}"),
+]
+for col, (label, value) in zip(st.columns(4), metric_items):
+    with col:
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">{label}</div>
+            <div class="metric-value">{value}</div>
+        </div>
+        """, unsafe_allow_html=True)
 
 st.markdown('<div class="divider"></div>', unsafe_allow_html=True)
 
@@ -705,134 +645,33 @@ tab1, tab2, tab3, tab4 = st.tabs(["🏘️ Projects", "📊 Statistics", "🗺�
 # TAB 1: PROJECTS LISTING WITH FLOOR PLANS
 # ============================================================================
 with tab1:
-    # Get data from MahaRERA (via API or sample with real project names)
-    st.info("📡 Loading REAL Pune MahaRERA projects...")
-    
-    # Try to fetch from MahaRERA first
-    maharera_projects = fetch_maharera_projects("pune", 100)
-    
-    if maharera_projects and len(maharera_projects) > 0:
-        # Convert MahaRERA data to DataFrame
-        df = pd.DataFrame(maharera_projects)
-        st.success(f"✅ Loaded {len(df)} REAL projects from MahaRERA API!")
-        
-        # Map reale.in columns to our format (flexible mapping)
-        column_mapping = {}
-        
-        # Try different column name variations
-        if 'slug' in df.columns:
-            column_mapping['slug'] = 'id'
-        elif 'reg_no' in df.columns:
-            df['id'] = df['reg_no']
-        else:
-            df['id'] = range(len(df))
-            
-        if 'name' not in df.columns and 'project_name' in df.columns:
-            df['name'] = df['project_name']
-        elif 'name' not in df.columns:
-            df['name'] = 'Project'
-            
-        if 'promoter_name' in df.columns:
-            df['builderName'] = df['promoter_name']
-        elif 'promoter_name' not in df.columns:
-            df['builderName'] = 'Developer'
-            
-        if 'project_type' in df.columns:
-            df['type'] = df['project_type']
-        elif 'type' not in df.columns:
-            df['type'] = 'residential'
-            
-        if 'locality' not in df.columns and 'tehsil' in df.columns:
-            df['locality'] = df['tehsil']
-        elif 'locality' not in df.columns:
-            df['locality'] = 'Unknown'
-            
-        # Add missing columns for filtering
-        if 'category' not in df.columns:
-            if 'status' in df.columns:
-                df['category'] = df['status'].apply(lambda x: 'under_construction' if x in ['registered'] else 'completed')
-            else:
-                df['category'] = 'registered'
-                
-        if 'imageUrl' not in df.columns:
-            df['imageUrl'] = "https://via.placeholder.com/400x300?text=MahaRERA+Project"
-            
-        if 'minPrice' not in df.columns:
-            df['minPrice'] = 0
-        if 'maxPrice' not in df.columns:
-            df['maxPrice'] = 0
-        if 'pricePerSqft' not in df.columns:
-            df['pricePerSqft'] = 0
-        if 'totalUnits' not in df.columns and 'total_units' in df.columns:
-            df['totalUnits'] = df['total_units']
-        elif 'totalUnits' not in df.columns:
-            df['totalUnits'] = 0
-        if 'availableUnits' not in df.columns:
-            df['availableUnits'] = df['totalUnits'] if 'totalUnits' in df.columns else 0
-            
-    else:
-        # Fallback to sample data with REAL project names and details
-        st.info("ℹ️ Showing verified Pune MahaRERA projects (sample with real project data)")
-        df = get_sample_data()
-        st.caption(f"📊 Loaded {len(df)} projects from extended database")
-    
-    # Apply filters
-    filtered_df = df.copy()
-    
-    if filter_category:
-        filtered_df = filtered_df[filtered_df["category"] == filter_category]
-    
-    if filter_locality:
-        filtered_df = filtered_df[filtered_df["locality"] == filter_locality]
-    
-    # Pincode filter
-    if pincode_input and pincode_input.strip():
-        try:
-            # Convert to string and filter with flexible matching
-            search_pincode = str(pincode_input.strip())
-            # Match if pincode contains the search term (allows partial matches)
-            filtered_df = filtered_df[filtered_df["pincode"].astype(str).str.contains(search_pincode, na=False)]
-        except Exception as e:
-            st.error(f"Error filtering by pincode: {str(e)}")
-            pass
-    
-    if filter_type:
-        filtered_df = filtered_df[filtered_df["type"] == filter_type]
-    
-    if min_price > 0 or max_price < 500000000:
-        filtered_df = filtered_df[
-            (filtered_df["minPrice"] >= min_price) & 
-            (filtered_df["maxPrice"] <= max_price)
-        ]
-    
-    # Sort
-    sort_map = {
-        "🆕 Newest": "updatedAt",
-        "💰 Price (Low to High)": "minPrice",
-        "💎 Price (High to Low)": "maxPrice",
-        "🏢 Units Available": "availableUnits"
+    source_notes = {
+        "portal": "🟢 Live from MahaRERA",
+        "cache": "🟢 MahaRERA data (cached, refreshed every 24h)",
+        "stale-cache": "🟡 Cached MahaRERA data (portal temporarily unreachable)",
+        "sample": "🔴 Offline sample data (portal unreachable)",
     }
-    
-    if selected_sort in sort_map:
-        sort_column = sort_map[selected_sort]
-        ascending = selected_sort != "💎 Price (High to Low)"
-        
-        # Only sort if column exists in dataframe
-        if sort_column in filtered_df.columns:
-            filtered_df = filtered_df.sort_values(sort_column, ascending=ascending)
-        else:
-            # Fallback: sort by default column if requested column doesn't exist
-            if "minPrice" in filtered_df.columns:
-                filtered_df = filtered_df.sort_values("minPrice", ascending=True)
-    
+    fetched = load_result.fetched_at.strftime("%d %b %Y %H:%M UTC") if load_result.fetched_at else "n/a"
+    st.caption(f"{source_notes.get(load_result.source, load_result.source)} · fetched {fetched}")
+    if load_result.total_available > len(df):
+        st.info(f"Showing the first {len(df):,} of {load_result.total_available:,} matching projects. "
+                "Add a pincode / project name or raise 'Projects to load' to see more.")
+
     # Display results info
-    st.markdown(f"### 📊 Found {len(filtered_df)} Projects")
+    st.markdown(f"### 📊 Found {len(filtered_df):,} projects")
+
+    page_count = max(1, -(-len(filtered_df) // results_per_page))
+    current_page = st.number_input("Page", min_value=1, max_value=page_count, value=1, step=1,
+                                   key=f"page_{search_params.key()}") if page_count > 1 else 1
+    page_df, _ = md.paginate(filtered_df, int(current_page), results_per_page)
+    if page_count > 1:
+        st.caption(f"Page {int(current_page)} of {page_count:,}")
     
     if len(filtered_df) == 0:
         st.warning("🔍 No projects found matching your filters. Try adjusting your search criteria!")
     else:
         # Display projects with premium cards
-        for idx, project in filtered_df.head(results_per_page).iterrows():
+        for idx, project in page_df.iterrows():
             st.markdown(f"""
             <div class="premium-card">
             """, unsafe_allow_html=True)
@@ -842,9 +681,9 @@ with tab1:
             
             with img_col:
                 if project.get("imageUrl"):
-                    st.image(project["imageUrl"], use_column_width=True, caption=project.get("name"))
+                    st.image(project["imageUrl"], use_container_width=True, caption=project.get("name"))
                 else:
-                    st.image("https://via.placeholder.com/400x300?text=No+Image", use_column_width=True)
+                    st.image("https://via.placeholder.com/400x300?text=No+Image", use_container_width=True)
             
             with info_col:
                 # Title and badges
@@ -875,25 +714,32 @@ with tab1:
                 </div>
                 """, unsafe_allow_html=True)
                 
-                # Price and availability
+                # Price and availability (not published in the MahaRERA listing)
                 price_col1, price_col2 = st.columns(2)
+                has_price = pd.notna(project.get('minPrice')) and project.get('minPrice')
                 with price_col1:
-                    st.markdown(f"""
-                    **💰 Price Range**
-                    
-                    {format_price(project.get('minPrice'))} - {format_price(project.get('maxPrice'))}
-                    
-                    **₹{project.get('pricePerSqft', 0):,.0f}/sqft**
-                    """)
+                    if has_price:
+                        st.markdown(f"""
+                        **💰 Price Range**
+                        
+                        {format_price(project.get('minPrice'))} - {format_price(project.get('maxPrice'))}
+                        
+                        **₹{project.get('pricePerSqft', 0):,.0f}/sqft**
+                        """)
+                    else:
+                        st.markdown("**💰 Price**\n\nNot published by MahaRERA")
                 
                 with price_col2:
-                    st.markdown(f"""
-                    **🏢 Availability**
-                    
-                    {project.get('availableUnits', 0)} / {project.get('totalUnits', 0)} Units
-                    
-                    **⏳ Completion**: {days_until_completion(project.get('completionDate'))}
-                    """)
+                    if pd.notna(project.get('totalUnits')):
+                        st.markdown(f"""
+                        **🏢 Availability**
+                        
+                        {project.get('availableUnits', 0):.0f} / {project.get('totalUnits', 0):.0f} Units
+                        
+                        **⏳ Completion**: {days_until_completion(project.get('completionDate'))}
+                        """)
+                    else:
+                        st.markdown(f"**⏳ Completion**\n\n{days_until_completion(project.get('completionDate'))}")
             
             st.markdown("---")
             
@@ -921,10 +767,10 @@ with tab1:
                 with detail_col2:
                     st.write(f"**Address**: {project.get('address', 'N/A')}")
                     st.write(f"**Pincode**: {project.get('pincode', 'N/A')}")
-                    st.write(f"**Last Updated**: {project.get('updatedAt', 'N/A')[:10]}")
+                    st.write(f"**Last Updated**: {str(project.get('updatedAt') or 'N/A')[:10]}")
                 
                 with detail_col3:
-                    st.write(f"**Data Synced**: {project.get('syncedAt', 'N/A')[:10]}")
+                    st.write(f"**Data Synced**: {str(project.get('syncedAt') or 'N/A')[:10]}")
                     st.write(f"**Source**: {project.get('source', 'N/A')}")
                     if project.get("sourceUrl"):
                         st.link_button(
@@ -940,15 +786,9 @@ with tab1:
 # TAB 2: STATISTICS
 # ============================================================================
 with tab2:
-    # Try to load from MahaRERA
-    maharera_projects_stats = fetch_maharera_projects("pune", 100)
-    
-    if maharera_projects_stats and len(maharera_projects_stats) > 0:
-        df_stats = pd.DataFrame(maharera_projects_stats)
-        st.success(f"📊 Statistics for {len(df_stats)} REAL MahaRERA projects")
-    else:
-        df_stats = get_sample_data()
-        st.info("📊 Showing sample data statistics")
+    # Statistics reflect the currently filtered projects
+    df_stats = filtered_df
+    st.success(f"📊 Statistics for {len(df_stats):,} MahaRERA projects")
     
     col1, col2, col3, col4 = st.columns(4)
     
@@ -964,50 +804,28 @@ with tab2:
             st.metric("Projects Loaded", len(df_stats))
     
     with col3:
-        # Show registration status
-        if 'status' in df_stats.columns:
-            registered = len(df_stats[df_stats['status'] == 'registered'])
-            st.metric("Registered", f"{registered}")
-        else:
-            st.metric("Total Records", len(df_stats))
+        st.metric("Registered", f"{int((df_stats['status'] == 'registered').sum()):,}")
     
     with col4:
-        if 'status' in df_stats.columns:
-            ongoing = len(df_stats[df_stats['status'].isin(['ongoing', 'ongoing_extended'])])
-            st.metric("Ongoing Projects", f"{ongoing:,}")
-        else:
-            st.metric("Projects", f"{len(df_stats):,}")
+        st.metric("Under Construction", f"{int((df_stats['category'] == 'under_construction').sum()):,}")
     
     st.markdown("---")
     
-    # Status breakdown
-    st.markdown("### Projects by Status")
     # Status breakdown (from MahaRERA)
     st.markdown("### Projects by Status")
-    if 'status' in df_stats.columns:
-        status_counts = df_stats["status"].value_counts()
+    if len(df_stats):
+        status_counts = df_stats["category"].value_counts()
         col1, col2 = st.columns(2)
         with col1:
             st.bar_chart(status_counts)
         with col2:
             st.dataframe(status_counts, use_container_width=True)
-    else:
-        if 'category' in df_stats.columns:
-            category_counts = df_stats["category"].value_counts()
-            col1, col2 = st.columns(2)
-            with col1:
-                st.bar_chart(category_counts)
-            with col2:
-                st.dataframe(category_counts, use_container_width=True)
     
     st.markdown("---")
     
     # District/Locality breakdown
     st.markdown("### Projects by District/Locality")
-    if 'taluka' in df_stats.columns:
-        locality_counts = df_stats["taluka"].value_counts().head(10)
-        st.bar_chart(locality_counts)
-    elif 'locality' in df_stats.columns:
+    if 'locality' in df_stats.columns:
         locality_counts = df_stats["locality"].value_counts().head(10)
         st.bar_chart(locality_counts)
     
@@ -1036,15 +854,8 @@ with tab2:
 with tab3:
     st.markdown("### 🗺️ Project Locations")
     
-    # Try to load MahaRERA data
-    maharera_projects_map = fetch_maharera_projects("pune", 50)
-    
-    if maharera_projects_map and len(maharera_projects_map) > 0:
-        df_map = pd.DataFrame(maharera_projects_map)
-        st.info(f"🗺️ Showing {len(df_map)} REAL projects from MahaRERA")
-    else:
-        df_map = get_sample_data()
-        st.info("🗺️ Showing sample project locations")
+    df_map = filtered_df
+    st.info(f"🗺️ Showing {len(df_map):,} projects")
     
     if len(df_map) > 0:
         # Check which columns exist
@@ -1081,31 +892,29 @@ with tab4:
     ## About Pune Real Estate Aggregator
     
     ### 🌟 Features
-    - **13,282+ Projects**: Browse all RERA-registered projects across Pune
-    - **Advanced Filtering**: Filter by locality, price, category, status
+    - **Live MahaRERA data**: Browse registered (and revoked) projects across Pune, 1,000+ at a time
+    - **MahaRERA-style filters**: Pincode, project name, taluka, status, completion date
     - **Interactive Map**: Visualize projects on an interactive map
-    - **Real-time Data**: Data sourced from reale.in API, updated weekly
+    - **24-hour cache**: Fast repeat searches, automatic fallback when the portal is down
     - **Mobile Responsive**: Fully optimized for all devices
     - **100% Open Source**: MIT Licensed, no vendor lock-in
     
     ### 📊 Data Source
-    - **reale.in API** - Live RERA data (CC BY 4.0 License)
-    - **MahaRERA** - Official government registry
+    - **MahaRERA official portal** - maharera.maharashtra.gov.in public project search
     - **Leaflet + OpenStreetMap** - Maps (Free)
     
     ### 🛠️ Tech Stack
     - **Frontend**: Streamlit (Python)
-    - **Data Storage**: SQLite (Local) / PostgreSQL (Production)
-    - **APIs**: reale.in, MahaRERA
-    - **Maps**: Folium (OpenStreetMap)
+    - **Data Storage**: SQLite 24h cache
+    - **Maps**: OpenStreetMap
     
-    ### 📋 Project Categories
-    | Category | Description |
-    |----------|-------------|
-    | 🆕 New Launch | Registered in last 30 days |
-    | ⏳ Coming Soon | Launching in next 90 days |
-    | 🏗️ Under Construction | Currently under construction |
-    | ✅ Ready Possession | Ready to move in |
+    ### 📋 Project Status
+    | Status | Description |
+    |--------|-------------|
+    | 📝 Registered | Registered with MahaRERA (completion date not in listing) |
+    | 🏗️ Under Construction | Completion date is in the future |
+    | ✅ Completed | Completion date has passed |
+    | ⛔ Revoked | Registration revoked |
     
     ### 🔒 Security & Privacy
     - ✅ No personal data storage
@@ -1120,8 +929,7 @@ with tab4:
     
     ### ⚖️ Legal & Attribution
     - **License**: MIT License
-    - **Data License**: CC BY 4.0 (reale.in)
-    - **Attribution**: "Data sourced from reale.in"
+    - **Data License**: Public MahaRERA registry records
     - **Disclaimer**: This is an aggregator. Always verify with official MahaRERA website.
     
     ### 🚀 Roadmap
@@ -1161,7 +969,7 @@ st.markdown("---")
 st.markdown("""
 <div style="text-align: center; padding: 20px; color: gray;">
     <p>🏠 Pune Real Estate Aggregator | <a href="https://github.com">GitHub</a> | 
-    <a href="https://reale.in">reale.in</a> | <a href="https://maharera.maharashtra.gov.in">MahaRERA</a></p>
+    <a href="https://maharera.maharashtra.gov.in">MahaRERA</a></p>
     <p>© 2026 All Rights Reserved | CC BY 4.0 (Data) | MIT License (Code)</p>
     <p>Built with Streamlit | Hosted on Streamlit Cloud</p>
 </div>
