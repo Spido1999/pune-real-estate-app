@@ -1,0 +1,107 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Project {
+  id                        String   @id @default(cuid())
+  reraNumber                String   @unique
+  name                      String
+  builderName               String
+  status                    String   // registered, completed, lapsed, etc.
+  category                  String?  // new_launch, coming_launch, under_construction, ready_possession
+  type                      String?  // residential, commercial, mixed, etc.
+  
+  // Location
+  address                   String
+  area                      String
+  locality                  String
+  pincode                   String
+  lat                       Float
+  lng                       Float
+  district                  String
+  tehsil                    String?
+  
+  // Possession
+  completionDate            DateTime?
+  extendedCompletionDate    DateTime?
+  possessionBy              String?
+  
+  // Units
+  totalUnits                Int
+  availableUnits            Int
+  soldUnits                 Int?
+  configurations            String?  // JSON: {"1BHK": 50, "2BHK": 100}
+  
+  // Pricing
+  minPrice                  BigInt?  // in rupees
+  maxPrice                  BigInt?
+  pricePerSqft              Float?
+  currency                  String?  @default("INR")
+  
+  // Land & Structure
+  landAreaSqm               Float?
+  totalTowers               Int?
+  
+  // Dates
+  registrationDate          DateTime?
+  startDate                 DateTime?
+  
+  // Documents
+  registrationCert          String?
+  layoutPlan                String?
+  otherDocs                 String?  // JSON: {"doc_name": "url"}
+  
+  // Media
+  imageUrl                  String?
+  images                    String?  // JSON: array of URLs
+  
+  // Data source
+  source                    String   // reale.in, maharera, other
+  sourceUrl                 String?
+  details                   String?  // JSON: extra details from API
+  
+  // Timestamps
+  syncedAt                  DateTime @default(now())
+  createdAt                 DateTime @default(now())
+  updatedAt                 DateTime @updatedAt
+  
+  // Relations
+  savedBy                   SavedProject[]
+  
+  @@index([district])
+  @@index([locality])
+  @@index([status])
+  @@index([category])
+  @@index([lat, lng])
+  @@index([createdAt])
+}
+
+model SavedProject {
+  id        String   @id @default(cuid())
+  userId    String
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  savedAt   DateTime @default(now())
+  
+  @@unique([userId, projectId])
+  @@index([userId])
+}
+
+model SyncLog {
+  id            String   @id @default(cuid())
+  source        String   // reale.in, maharera, etc.
+  status        String   // success, failed, partial
+  projectsAdded Int
+  projectsUpdated Int
+  error         String?
+  startedAt     DateTime
+  completedAt   DateTime?
+  
+  @@index([source])
+  @@index([startedAt])
+}

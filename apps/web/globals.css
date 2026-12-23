@@ -1,0 +1,59 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Roboto", "Oxygen", "Ubuntu",
+    "Cantarell", "Fira Sans", "Droid Sans", "Helvetica Neue", sans-serif;
+  background-color: #f9fafb;
+  color: #111827;
+}
+
+.map-container {
+  height: 500px;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.project-card {
+  @apply rounded-lg border border-gray-200 bg-white shadow-sm transition-all duration-200;
+}
+
+.project-card:hover {
+  @apply shadow-md border-blue-300;
+}
+
+.badge {
+  @apply inline-block rounded-full px-3 py-1 text-sm font-medium;
+}
+
+.badge-new-launch {
+  @apply bg-green-100 text-green-800;
+}
+
+.badge-coming-launch {
+  @apply bg-blue-100 text-blue-800;
+}
+
+.badge-under-construction {
+  @apply bg-yellow-100 text-yellow-800;
+}
+
+.badge-ready-possession {
+  @apply bg-purple-100 text-purple-800;
+}
+
+.loading-skeleton {
+  @apply animate-pulse rounded bg-gray-200;
+}

@@ -1,0 +1,22 @@
+[theme]
+primaryColor = "#667eea"
+backgroundColor = "#F8F9FA"
+secondaryBackgroundColor = "#E5E8F0"
+textColor = "#262730"
+font = "sans serif"
+
+[client]
+showErrorDetails = true
+toolbarMode = "minimal"
+
+[server]
+headless = true
+port = 8501
+runOnSave = false
+maxUploadSize = 200
+
+[logger]
+level = "info"
+
+[browser]
+gatherUsageStats = false
