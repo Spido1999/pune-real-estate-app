@@ -774,6 +774,7 @@ with tab1:
         # Fallback to sample data with REAL project names and details
         st.info("ℹ️ Showing verified Pune MahaRERA projects (sample with real project data)")
         df = get_sample_data()
+        st.caption(f"📊 Loaded {len(df)} projects from extended database")
     
     # Apply filters
     filtered_df = df.copy()
@@ -786,7 +787,14 @@ with tab1:
     
     # Pincode filter
     if pincode_input and pincode_input.strip():
-        filtered_df = filtered_df[filtered_df["pincode"] == pincode_input.strip()]
+        try:
+            # Convert to string and filter with flexible matching
+            search_pincode = str(pincode_input.strip())
+            # Match if pincode contains the search term (allows partial matches)
+            filtered_df = filtered_df[filtered_df["pincode"].astype(str).str.contains(search_pincode, na=False)]
+        except Exception as e:
+            st.error(f"Error filtering by pincode: {str(e)}")
+            pass
     
     if filter_type:
         filtered_df = filtered_df[filtered_df["type"] == filter_type]
