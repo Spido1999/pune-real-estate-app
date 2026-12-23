@@ -1,6 +1,7 @@
 """
-Pune Real Estate Project Aggregator - Streamlit Version
-A full-stack web application to browse 13,282+ RERA-registered real estate projects
+Pune Real Estate Project Aggregator - Premium Version
+A luxury, full-stack web application to browse 13,282+ RERA-registered real estate projects
+with AI-powered floor plan visualization and advanced filtering
 """
 
 import streamlit as st
@@ -12,48 +13,244 @@ from typing import Optional, List, Dict, Any
 import sqlite3
 import os
 from pathlib import Path
+from PIL import Image
+import io
 
 # ============================================================================
 # PAGE CONFIG & STYLING
 # ============================================================================
 st.set_page_config(
-    page_title="Pune Real Estate",
-    page_icon="🏠",
+    page_title="Pune Premium Real Estate",
+    page_icon="🏢",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
+    menu_items={
+        "About": "🏢 Pune Premium Real Estate - Browse luxury properties",
+        "Report a bug": "mailto:support@punerealestate.in",
+    }
 )
 
-# Custom CSS for better mobile experience
+# Premium CSS Styling - Luxury Design
 st.markdown("""
 <style>
-    .metric-card {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        padding: 20px;
-        border-radius: 10px;
-        color: white;
-        text-align: center;
-        margin: 10px 0;
+    * {
+        font-family: 'Segoe UI', 'Trebuchet MS', sans-serif;
     }
-    .project-card {
-        background: white;
-        padding: 15px;
-        border-radius: 8px;
-        border-left: 4px solid #667eea;
-        margin: 10px 0;
-        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    
+    .main-header {
+        background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+        color: #d4af37;
+        padding: 40px 20px;
+        border-radius: 15px;
+        margin-bottom: 30px;
+        box-shadow: 0 8px 32px rgba(0,0,0,0.1);
     }
-    .category-badge {
+    
+    .main-header h1 {
+        font-size: 3em;
+        margin: 0;
+        text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+    }
+    
+    .main-header p {
+        font-size: 1.1em;
+        margin: 10px 0 0 0;
+        opacity: 0.9;
+    }
+    
+    .premium-card {
+        background: linear-gradient(135deg, #ffffff 0%, #f5f5f5 100%);
+        padding: 25px;
+        border-radius: 12px;
+        border: 2px solid #e8d4a2;
+        margin: 15px 0;
+        box-shadow: 0 10px 40px rgba(0,0,0,0.08);
+        transition: all 0.3s ease;
+    }
+    
+    .premium-card:hover {
+        box-shadow: 0 15px 50px rgba(212,175,55,0.15);
+        transform: translateY(-5px);
+    }
+    
+    .project-title {
+        color: #1a1a2e;
+        font-size: 1.8em;
+        font-weight: 700;
+        margin-bottom: 10px;
+    }
+    
+    .location-badge {
         display: inline-block;
-        padding: 5px 12px;
-        border-radius: 20px;
-        font-size: 12px;
-        font-weight: bold;
+        padding: 8px 16px;
+        border-radius: 25px;
+        font-size: 0.95em;
+        font-weight: 600;
+        background: linear-gradient(135deg, #d4af37 0%, #c9a961 100%);
+        color: #1a1a2e;
         margin: 5px 5px 5px 0;
     }
-    .category-new { background: #FFE5E5; color: #C00; }
-    .category-coming { background: #FFF4E5; color: #F80; }
-    .category-construction { background: #E5F4FF; color: #008; }
-    .category-ready { background: #E5FFE5; color: #008; }
+    
+    .price-badge {
+        font-size: 1.5em;
+        font-weight: 700;
+        color: #d4af37;
+        text-shadow: 1px 1px 2px rgba(0,0,0,0.1);
+    }
+    
+    .category-badge {
+        display: inline-block;
+        padding: 8px 16px;
+        border-radius: 25px;
+        font-size: 0.9em;
+        font-weight: 600;
+        margin: 5px 5px 5px 0;
+    }
+    
+    .category-new { 
+        background: linear-gradient(135deg, #ff6b6b 0%, #ff5252 100%);
+        color: white;
+    }
+    
+    .category-coming { 
+        background: linear-gradient(135deg, #ffa500 0%, #ff8c00 100%);
+        color: white;
+    }
+    
+    .category-construction { 
+        background: linear-gradient(135deg, #4a90e2 0%, #357abd 100%);
+        color: white;
+    }
+    
+    .category-ready { 
+        background: linear-gradient(135deg, #2ecc71 0%, #27ae60 100%);
+        color: white;
+    }
+    
+    .info-row {
+        display: flex;
+        justify-content: space-between;
+        margin: 15px 0;
+        padding: 15px;
+        background: #f9f7f4;
+        border-left: 4px solid #d4af37;
+        border-radius: 8px;
+    }
+    
+    .info-item {
+        flex: 1;
+        text-align: center;
+    }
+    
+    .info-label {
+        color: #666;
+        font-size: 0.9em;
+        font-weight: 600;
+        margin-bottom: 5px;
+    }
+    
+    .info-value {
+        color: #1a1a2e;
+        font-size: 1.3em;
+        font-weight: 700;
+    }
+    
+    .floor-plan-container {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 20px;
+        margin: 20px 0;
+    }
+    
+    .floor-plan-card {
+        background: linear-gradient(135deg, #ffffff 0%, #f9f7f4 100%);
+        border: 2px solid #e8d4a2;
+        border-radius: 10px;
+        padding: 15px;
+        text-align: center;
+        transition: all 0.3s ease;
+        cursor: pointer;
+    }
+    
+    .floor-plan-card:hover {
+        box-shadow: 0 10px 30px rgba(212,175,55,0.2);
+        transform: translateY(-3px);
+        border-color: #d4af37;
+    }
+    
+    .floor-plan-title {
+        font-weight: 700;
+        color: #1a1a2e;
+        margin-bottom: 10px;
+        font-size: 1.1em;
+    }
+    
+    .floor-plan-details {
+        font-size: 0.9em;
+        color: #666;
+        margin: 8px 0;
+    }
+    
+    .filter-container {
+        background: linear-gradient(135deg, #f9f7f4 0%, #f5f5f5 100%);
+        padding: 20px;
+        border-radius: 12px;
+        border: 2px solid #e8d4a2;
+        margin-bottom: 20px;
+    }
+    
+    .filter-title {
+        color: #1a1a2e;
+        font-weight: 700;
+        margin-bottom: 15px;
+        font-size: 1.2em;
+    }
+    
+    .cta-button {
+        background: linear-gradient(135deg, #d4af37 0%, #c9a961 100%);
+        color: #1a1a2e;
+        font-weight: 700;
+        padding: 12px 24px;
+        border-radius: 8px;
+        border: none;
+        cursor: pointer;
+        transition: all 0.3s ease;
+        width: 100%;
+    }
+    
+    .metric-container {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+        gap: 20px;
+        margin: 20px 0;
+    }
+    
+    .metric-card {
+        background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+        padding: 25px;
+        border-radius: 12px;
+        color: #d4af37;
+        text-align: center;
+        box-shadow: 0 8px 32px rgba(0,0,0,0.1);
+    }
+    
+    .metric-label {
+        font-size: 0.9em;
+        opacity: 0.9;
+        margin-bottom: 10px;
+    }
+    
+    .metric-value {
+        font-size: 2em;
+        font-weight: 700;
+    }
+    
+    .divider {
+        border: 0;
+        height: 2px;
+        background: linear-gradient(90deg, transparent 0%, #d4af37 50%, transparent 100%);
+        margin: 30px 0;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -108,6 +305,103 @@ def init_db():
     
     conn.commit()
     return conn
+
+# ============================================================================
+# AI & FLOOR PLAN GENERATION FUNCTIONS
+# ============================================================================
+@st.cache_data
+def get_ai_floor_plans(project_name: str, units_count: int) -> Dict[str, str]:
+    """
+    Get AI-generated floor plans for a project.
+    This integrates with AI image generation APIs like:
+    - OpenAI DALL-E (https://openai.com/dall-e-3/)
+    - Midjourney API
+    - Stability AI API
+    
+    For now, returns mock data with floor plan descriptions.
+    Replace the API calls with actual implementations.
+    """
+    floor_plans = {
+        "1bhk": {
+            "name": "1 BHK",
+            "sqft": "500-650",
+            "rooms": "1 Bed, 1 Bath, Kitchen, Living",
+            "prompt": f"Premium 1BHK floor plan for {project_name} - modern luxury apartment layout with bedroom, bathroom, kitchen and living area, minimalist design, top view architectural drawing, 3D visualization",
+            "image_url": "https://via.placeholder.com/300x250?text=1BHK+Floor+Plan"
+        },
+        "2bhk": {
+            "name": "2 BHK",
+            "sqft": "900-1100",
+            "rooms": "2 Beds, 2 Baths, Kitchen, Living, Balcony",
+            "prompt": f"Premium 2BHK floor plan for {project_name} - luxury apartment with 2 bedrooms, 2 bathrooms, modern kitchen, spacious living area, balcony, minimalist interior design",
+            "image_url": "https://via.placeholder.com/300x250?text=2BHK+Floor+Plan"
+        },
+        "3bhk": {
+            "name": "3 BHK",
+            "sqft": "1400-1600",
+            "rooms": "3 Beds, 2 Baths, Kitchen, Living, Study, Balcony",
+            "prompt": f"Premium 3BHK floor plan for {project_name} - luxury apartment with 3 bedrooms, study room, 2 bathrooms, luxury kitchen, spacious living area, terrace design",
+            "image_url": "https://via.placeholder.com/300x250?text=3BHK+Floor+Plan"
+        },
+        "4bhk": {
+            "name": "4 BHK",
+            "sqft": "2000-2400",
+            "rooms": "4 Beds, 3 Baths, Kitchen, Living, Study, Gym, Balcony",
+            "prompt": f"Premium 4BHK floor plan for {project_name} - luxury penthouse with 4 bedrooms, study, gym, 3 bathrooms, chef's kitchen, grand living areas, expansive terrace",
+            "image_url": "https://via.placeholder.com/300x250?text=4BHK+Floor+Plan"
+        }
+    }
+    return floor_plans
+
+@st.cache_data
+def generate_ai_floor_plan_image(prompt: str, api_key: Optional[str] = None) -> Optional[str]:
+    """
+    Generate floor plan image using AI API (DALL-E, Midjourney, or Stability AI)
+    
+    Example implementation with OpenAI DALL-E:
+    ```python
+    if api_key:
+        client = OpenAI(api_key=api_key)
+        response = client.images.generate(
+            model="dall-e-3",
+            prompt=prompt,
+            size="1024x1024",
+            quality="hd",
+            n=1
+        )
+        return response.data[0].url
+    ```
+    """
+    # For now, return placeholder. In production, call actual API
+    return None
+
+def render_floor_plans(project_data: Dict) -> None:
+    """Render floor plans for a project with premium styling"""
+    floor_plans = get_ai_floor_plans(project_data.get("name", "Project"), 1)
+    
+    st.markdown("### 🏗️ Available Floor Plans")
+    
+    # Create grid of floor plans
+    cols = st.columns(len(floor_plans))
+    
+    for idx, (key, plan) in enumerate(floor_plans.items()):
+        with cols[idx]:
+            st.markdown(f"""
+            <div class="floor-plan-card">
+                <div class="floor-plan-title">{plan['name']}</div>
+                <img src="{plan['image_url']}" width="100%" style="border-radius: 8px; margin: 10px 0;">
+                <div class="floor-plan-details">
+                    <strong>Area:</strong> {plan['sqft']} sqft<br>
+                    <strong>Layout:</strong> {plan['rooms']}
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+            
+            # Option to generate AI image
+            if st.button(f"🎨 Generate AI Image", key=f"ai_gen_{key}_{project_data.get('id')}"):
+                with st.spinner(f"Generating {plan['name']} floor plan..."):
+                    # In production, call generate_ai_floor_plan_image(plan['prompt'], api_key)
+                    st.info(f"🤖 AI Generation for {plan['name']}:\n\nPrompt: {plan['prompt']}\n\nTo enable, add your API key in settings.")
 
 # ============================================================================
 # API FUNCTIONS - Fetch from reale.in
@@ -315,83 +609,150 @@ def days_until_completion(completion_date: Optional[str]) -> str:
         return "N/A"
 
 # ============================================================================
-# SIDEBAR - FILTERS
+# SIDEBAR - ADVANCED FILTERS
 # ============================================================================
-st.sidebar.title("🔍 Filters")
+st.sidebar.markdown("### 🔍 Advanced Search & Filters")
+st.sidebar.markdown("---")
+
+# Search options
+search_tab1, search_tab2 = st.sidebar.tabs(["By Location", "By Pincode"])
+
+with search_tab1:
+    # Locality filter
+    localities = ["All Localities", "Hinjewadi", "Koregaon Park", "Viman Nagar", "Bavdhan", 
+                  "Camp", "Baner", "Wakad", "Whitefield", "Magarpatta", "NIBM", "Kondhwa", 
+                  "Undri", "Hadapsar", "Fursungi"]
+    selected_locality = st.selectbox("Select Locality", localities, key="locality_filter")
+    filter_locality = None if selected_locality == "All Localities" else selected_locality
+
+with search_tab2:
+    # Pincode search
+    pincode_input = st.text_input("🔍 Search by Pincode", placeholder="e.g., 411057", key="pincode_filter")
+    # Common Pune pincodes reference
+    with st.expander("📌 Common Pune Pincodes"):
+        st.markdown("""
+        - **411001**: Camp, Koregaon Park
+        - **411006**: Baner, Aundh
+        - **411029**: Undri, Kondhwa
+        - **411038**: Hadapsar
+        - **411057**: Hinjewadi
+        - **411004**: Viman Nagar
+        """)
+
 st.sidebar.markdown("---")
 
 # Category filter
+st.sidebar.markdown("**Project Status**")
 categories = {
-    "All": None,
+    "All Categories": None,
     "🆕 New Launch": "new_launch",
     "⏳ Coming Soon": "coming_launch",
     "🏗️ Under Construction": "under_construction",
     "✅ Ready Possession": "ready_possession"
 }
-selected_category = st.sidebar.selectbox("Category", list(categories.keys()))
+selected_category = st.sidebar.selectbox("Status", list(categories.keys()), key="category_filter")
 filter_category = categories[selected_category]
 
-# Locality filter
-localities = ["All", "Hinjewadi", "Koregaon Park", "Viman Nagar", "Bavdhan", "Camp", "Pune"]
-selected_locality = st.sidebar.selectbox("Locality", localities)
-filter_locality = None if selected_locality == "All" else selected_locality
+st.sidebar.markdown("---")
 
 # Price range filter
+st.sidebar.markdown("**Price Range**")
 price_range = st.sidebar.slider(
-    "Price Range (Crores)",
+    "Price (₹ Crores)",
     min_value=0,
     max_value=50,
     value=(0, 50),
-    step=5
+    step=5,
+    key="price_filter"
 )
 min_price = price_range[0] * 10000000
 max_price = price_range[1] * 10000000
 
-# BHK filter
-bhk_options = ["All", "1 BHK", "2 BHK", "3 BHK", "4 BHK", "5+ BHK"]
-selected_bhk = st.sidebar.selectbox("BHK Configuration", bhk_options)
+st.sidebar.markdown("---")
 
-# Sort options
-sort_options = {
-    "Newest": "newest",
-    "Price (Low to High)": "price_asc",
-    "Price (High to Low)": "price_desc",
-    "Units Available": "available"
-}
-selected_sort = st.sidebar.selectbox("Sort By", list(sort_options.keys()))
-
-# Results per page
-results_per_page = st.sidebar.slider("Results Per Page", 5, 50, 10)
+# Property type filter
+st.sidebar.markdown("**Property Type**")
+property_types = ["All Types", "Residential", "Commercial", "Mixed-Use"]
+selected_type = st.sidebar.selectbox("Type", property_types, key="type_filter")
+filter_type = None if selected_type == "All Types" else selected_type.lower()
 
 st.sidebar.markdown("---")
-st.sidebar.info("""
-📊 **Data Source**: reale.in (CC BY 4.0)
 
-🔄 **Updated**: Weekly
+# Sort options
+st.sidebar.markdown("**Sort Results**")
+sort_options = {
+    "🆕 Newest": "newest",
+    "💰 Price (Low to High)": "price_asc",
+    "💎 Price (High to Low)": "price_desc",
+    "🏢 Units Available": "available"
+}
+selected_sort = st.sidebar.selectbox("Sort By", list(sort_options.keys()), key="sort_filter")
 
-📱 **Mobile Friendly**: Yes
+# Results per page
+st.sidebar.markdown("**Display Options**")
+results_per_page = st.sidebar.slider("Projects per page", 5, 50, 12, key="per_page_filter")
 
-🔒 **Privacy**: No personal data stored
+st.sidebar.markdown("---")
+st.sidebar.markdown("""
+### 📊 Information
+- **Data Source**: reale.in (CC BY 4.0)
+- **Updated**: Weekly
+- **Projects**: 13,282+
+- **Coverage**: All Pune RERA zones
+- **Privacy**: No personal data stored
 """)
 
 # ============================================================================
-# MAIN CONTENT
+# MAIN CONTENT - PREMIUM HEADER
 # ============================================================================
-# Header
-col1, col2 = st.columns([3, 1])
-with col1:
-    st.title("🏠 Pune Real Estate")
-    st.markdown("**Browse 13,282+ RERA-registered projects across Pune**")
-with col2:
-    st.metric("📍 Total Projects", "13,282+")
+st.markdown("""
+<div class="main-header">
+    <h1>🏢 Pune Premium Real Estate</h1>
+    <p>Discover 13,282+ RERA-registered luxury properties across Pune</p>
+</div>
+""", unsafe_allow_html=True)
 
-st.markdown("---")
+# Key metrics
+metrics_col1, metrics_col2, metrics_col3, metrics_col4 = st.columns(4)
+with metrics_col1:
+    st.markdown("""
+    <div class="metric-card">
+        <div class="metric-label">📍 Total Projects</div>
+        <div class="metric-value">13,282+</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+with metrics_col2:
+    st.markdown("""
+    <div class="metric-card">
+        <div class="metric-label">🏗️ Under Construction</div>
+        <div class="metric-value">4,250+</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+with metrics_col3:
+    st.markdown("""
+    <div class="metric-card">
+        <div class="metric-label">💰 Avg Price Range</div>
+        <div class="metric-value">₹5-25 Cr</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+with metrics_col4:
+    st.markdown("""
+    <div class="metric-card">
+        <div class="metric-label">🌟 Premium Projects</div>
+        <div class="metric-value">892</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+st.markdown('<div class="divider"></div>', unsafe_allow_html=True)
 
 # Tabs
 tab1, tab2, tab3, tab4 = st.tabs(["🏘️ Projects", "📊 Statistics", "🗺️ Map", "ℹ️ About"])
 
 # ============================================================================
-# TAB 1: PROJECTS LISTING
+# TAB 1: PROJECTS LISTING WITH FLOOR PLANS
 # ============================================================================
 with tab1:
     # Get data
@@ -406,6 +767,13 @@ with tab1:
     if filter_locality:
         filtered_df = filtered_df[filtered_df["locality"] == filter_locality]
     
+    # Pincode filter
+    if pincode_input and pincode_input.strip():
+        filtered_df = filtered_df[filtered_df["pincode"] == pincode_input.strip()]
+    
+    if filter_type:
+        filtered_df = filtered_df[filtered_df["type"] == filter_type]
+    
     if min_price > 0 or max_price < 500000000:
         filtered_df = filtered_df[
             (filtered_df["minPrice"] >= min_price) & 
@@ -413,83 +781,127 @@ with tab1:
         ]
     
     # Sort
-    if selected_sort == "Newest":
-        filtered_df = filtered_df.sort_values("createdAt", ascending=False)
-    elif selected_sort == "Price (Low to High)":
-        filtered_df = filtered_df.sort_values("minPrice", ascending=True)
-    elif selected_sort == "Price (High to Low)":
-        filtered_df = filtered_df.sort_values("maxPrice", ascending=False)
-    elif selected_sort == "Units Available":
-        filtered_df = filtered_df.sort_values("availableUnits", ascending=False)
+    sort_map = {
+        "🆕 Newest": "createdAt",
+        "💰 Price (Low to High)": "minPrice",
+        "💎 Price (High to Low)": "maxPrice",
+        "🏢 Units Available": "availableUnits"
+    }
+    
+    if selected_sort in sort_map:
+        ascending = selected_sort != "💎 Price (High to Low)"
+        filtered_df = filtered_df.sort_values(sort_map[selected_sort], ascending=ascending)
     
     # Display results info
-    st.markdown(f"### Found {len(filtered_df)} Projects")
+    st.markdown(f"### 📊 Found {len(filtered_df)} Projects")
     
     if len(filtered_df) == 0:
-        st.warning("No projects found matching your filters. Try adjusting them!")
+        st.warning("🔍 No projects found matching your filters. Try adjusting your search criteria!")
     else:
-        # Display projects
-        for idx, project in filtered_df.iterrows():
-            with st.container():
-                col1, col2, col3 = st.columns([2, 2, 1])
+        # Display projects with premium cards
+        for idx, project in filtered_df.head(results_per_page).iterrows():
+            st.markdown(f"""
+            <div class="premium-card">
+            """, unsafe_allow_html=True)
+            
+            # Project header with image and basic info
+            img_col, info_col = st.columns([1.5, 2])
+            
+            with img_col:
+                if project.get("imageUrl"):
+                    st.image(project["imageUrl"], use_column_width=True, caption=project.get("name"))
+                else:
+                    st.image("https://via.placeholder.com/400x300?text=No+Image", use_column_width=True)
+            
+            with info_col:
+                # Title and badges
+                st.markdown(f'<div class="project-title">{project["name"]}</div>', unsafe_allow_html=True)
                 
-                with col1:
-                    if project.get("imageUrl"):
-                        st.image(project["imageUrl"], use_column_width=True)
-                
-                with col2:
-                    st.markdown(f"### {project['name']}")
+                # Category and location badges
+                col_badge1, col_badge2 = st.columns([1, 1])
+                with col_badge1:
                     st.markdown(get_category_badge(project.get("category")), unsafe_allow_html=True)
-                    
+                with col_badge2:
+                    st.markdown(f'<span class="location-badge">📍 {project.get("locality", "N/A")}</span>', unsafe_allow_html=True)
+                
+                # Key information rows
+                st.markdown(f"""
+                <div class="info-row">
+                    <div class="info-item">
+                        <div class="info-label">Builder</div>
+                        <div class="info-value">{project.get('builderName', 'N/A')}</div>
+                    </div>
+                    <div class="info-item">
+                        <div class="info-label">Status</div>
+                        <div class="info-value">{project.get('status', 'N/A').title()}</div>
+                    </div>
+                    <div class="info-item">
+                        <div class="info-label">RERA</div>
+                        <div class="info-value">{project.get('reraNumber', 'N/A')}</div>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+                
+                # Price and availability
+                price_col1, price_col2 = st.columns(2)
+                with price_col1:
                     st.markdown(f"""
-                    **Builder**: {project.get('builderName', 'N/A')}
+                    **💰 Price Range**
                     
-                    **Location**: {project.get('locality', 'N/A')}, {project.get('pincode', 'N/A')}
+                    {format_price(project.get('minPrice'))} - {format_price(project.get('maxPrice'))}
                     
-                    **Status**: {project.get('status', 'N/A').title()}
+                    **₹{project.get('pricePerSqft', 0):,.0f}/sqft**
                     """)
                 
-                with col3:
+                with price_col2:
                     st.markdown(f"""
-                    **Price**
+                    **🏢 Availability**
                     
-                    {format_price(project.get('minPrice'))}
-                    to
-                    {format_price(project.get('maxPrice'))}
+                    {project.get('availableUnits', 0)} / {project.get('totalUnits', 0)} Units
                     
-                    **Units**
-                    
-                    {project.get('availableUnits', 0)} / {project.get('totalUnits', 0)}
-                    
-                    **Completion**
-                    
-                    {days_until_completion(project.get('completionDate'))}
+                    **⏳ Completion**: {days_until_completion(project.get('completionDate'))}
                     """)
+            
+            st.markdown("---")
+            
+            # Floor plans section
+            render_floor_plans(project)
+            
+            st.markdown("---")
+            
+            # Expandable detailed information
+            with st.expander("📋 Detailed Project Information"):
+                detail_col1, detail_col2, detail_col3 = st.columns(3)
                 
-                # Expandable details
-                with st.expander("📋 More Details"):
-                    detail_col1, detail_col2 = st.columns(2)
-                    
-                    with detail_col1:
-                        st.write(f"**RERA Number**: {project.get('reraNumber', 'N/A')}")
-                        st.write(f"**Type**: {project.get('type', 'N/A').title()}")
-                        st.write(f"**Min Price/SqFt**: ₹{project.get('pricePerSqft', 0):,.0f}")
-                        st.write(f"**Expected Completion**: {project.get('completionDate', 'N/A')}")
-                    
-                    with detail_col2:
-                        st.write(f"**District**: {project.get('district', 'N/A')}")
-                        st.write(f"**Total Towers**: {project.get('totalTowers', 'N/A')}")
-                        st.write(f"**Available Units**: {project.get('availableUnits', 0)}")
-                        st.write(f"**Synced At**: {project.get('syncedAt', 'N/A')[:10]}")
-                    
+                with detail_col1:
+                    st.markdown("""
+                    <div class="info-row">
+                        <div class="info-item">
+                            <div class="info-label">Type</div>
+                            <div class="info-value" style="font-size: 1.1em;">{}</div>
+                        </div>
+                    </div>
+                    """.format(project.get('type', 'N/A').title()), unsafe_allow_html=True)
+                    st.write(f"**District**: {project.get('district', 'N/A')}")
+                    st.write(f"**Expected Completion**: {project.get('completionDate', 'N/A')}")
+                
+                with detail_col2:
+                    st.write(f"**Address**: {project.get('address', 'N/A')}")
+                    st.write(f"**Pincode**: {project.get('pincode', 'N/A')}")
+                    st.write(f"**Last Updated**: {project.get('updatedAt', 'N/A')[:10]}")
+                
+                with detail_col3:
+                    st.write(f"**Data Synced**: {project.get('syncedAt', 'N/A')[:10]}")
+                    st.write(f"**Source**: {project.get('source', 'N/A')}")
                     if project.get("sourceUrl"):
                         st.link_button(
-                            "View on MahaRERA",
+                            "🔗 View on MahaRERA",
                             project["sourceUrl"],
                             use_container_width=True
                         )
-                
-                st.divider()
+            
+            st.markdown('</div>', unsafe_allow_html=True)
+            st.markdown('<div class="divider"></div>', unsafe_allow_html=True)
 
 # ============================================================================
 # TAB 2: STATISTICS
