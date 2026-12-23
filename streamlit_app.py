@@ -950,15 +950,23 @@ with tab1:
     
     # Sort
     sort_map = {
-        "🆕 Newest": "createdAt",
+        "🆕 Newest": "updatedAt",
         "💰 Price (Low to High)": "minPrice",
         "💎 Price (High to Low)": "maxPrice",
         "🏢 Units Available": "availableUnits"
     }
     
     if selected_sort in sort_map:
+        sort_column = sort_map[selected_sort]
         ascending = selected_sort != "💎 Price (High to Low)"
-        filtered_df = filtered_df.sort_values(sort_map[selected_sort], ascending=ascending)
+        
+        # Only sort if column exists in dataframe
+        if sort_column in filtered_df.columns:
+            filtered_df = filtered_df.sort_values(sort_column, ascending=ascending)
+        else:
+            # Fallback: sort by default column if requested column doesn't exist
+            if "minPrice" in filtered_df.columns:
+                filtered_df = filtered_df.sort_values("minPrice", ascending=True)
     
     # Display results info
     st.markdown(f"### 📊 Found {len(filtered_df)} Projects")
