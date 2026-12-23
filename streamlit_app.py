@@ -420,12 +420,49 @@ def render_floor_plans(project_data: Dict) -> None:
                         st.warning(f"Could not generate {plan['name']} floor plan. Check API configuration.")
 
 # ============================================================================
-# API FUNCTIONS - Fetch from reale.in
 # ============================================================================
+# API FUNCTIONS - Fetch from MahaRERA (via AskRera)
+# ============================================================================
+@st.cache_data(ttl=3600)
+def fetch_maharera_projects(district: str = "Pune", limit: int = 100) -> List[Dict]:
+    """
+    Fetch projects from MahaRERA (via AskRera's free CSV dataset)
+    
+    Dataset: https://askrera.com/data/maharera-registered-projects/
+    - 57,146+ registered projects across Maharashtra
+    - Free to use under CC BY 4.0 license
+    - Updated regularly from MahaRERA filings
+    """
+    try:
+        # AskRera's free MahaRERA CSV download
+        url = "https://files.askrera.com/datasets/maharera-registered-projects.csv"
+        
+        # Download CSV
+        response = requests.get(url, timeout=15)
+        response.raise_for_status()
+        
+        # Parse CSV
+        df = pd.read_csv(url)
+        
+        # Filter by district and project type
+        df_filtered = df[
+            (df['district'].str.lower() == district.lower()) &
+            (df['project_type'].str.contains('Residential', case=False, na=False)) &
+            (df['status'].isin(['ongoing', 'ongoing_extended', 'completed']))
+        ].head(limit)
+        
+        # Convert to list of dicts
+        projects = df_filtered.to_dict('records')
+        return projects if len(projects) > 0 else []
+        
+    except Exception as e:
+        st.warning(f"⚠️ Could not fetch from MahaRERA: {str(e)}")
+        return []
+
 @st.cache_data(ttl=3600)
 def fetch_projects_from_api(district: str = "pune", limit: int = 100) -> List[Dict]:
     """
-    Fetch projects from reale.in API
+    Fetch projects from reale.in API (Fallback option)
     API Docs: https://reale.in/data
     """
     try:
@@ -771,8 +808,47 @@ tab1, tab2, tab3, tab4 = st.tabs(["🏘️ Projects", "📊 Statistics", "🗺�
 # TAB 1: PROJECTS LISTING WITH FLOOR PLANS
 # ============================================================================
 with tab1:
-    # Get data
-    df = get_sample_data()
+    # Get data from MahaRERA (with fallback to sample data)
+    st.info("📡 Loading data from MahaRERA official registry...")
+    
+    # Try to fetch from MahaRERA first
+    maharera_projects = fetch_maharera_projects("Pune", 200)
+    
+    if maharera_projects and len(maharera_projects) > 0:
+        # Convert MahaRERA data to DataFrame
+        df = pd.DataFrame(maharera_projects)
+        st.success(f"✅ Loaded {len(df)} projects from MahaRERA!")
+        
+        # Rename columns to match our format
+        column_mapping = {
+            'rera_id': 'id',
+            'project_name': 'name',
+            'promoter_name': 'builderName',
+            'project_type': 'type',
+            'status': 'status_raw',
+            'district': 'district',
+            'taluka': 'locality',
+            'pincode': 'pincode',
+            'total_units': 'totalUnits'
+        }
+        df = df.rename(columns=column_mapping)
+        
+        # Add missing columns for filtering
+        if 'category' not in df.columns:
+            df['category'] = df['status_raw'].apply(lambda x: 'under_construction' if x in ['ongoing', 'ongoing_extended'] else 'completed')
+        if 'imageUrl' not in df.columns:
+            df['imageUrl'] = "https://via.placeholder.com/400x300?text=Project"
+        if 'minPrice' not in df.columns:
+            df['minPrice'] = 0
+        if 'maxPrice' not in df.columns:
+            df['maxPrice'] = 0
+        if 'pricePerSqft' not in df.columns:
+            df['pricePerSqft'] = 0
+            
+    else:
+        # Fallback to sample data
+        st.warning("⚠️ Could not load MahaRERA data. Using sample data for demonstration.")
+        df = get_sample_data()
     
     # Apply filters
     filtered_df = df.copy()
@@ -923,7 +999,15 @@ with tab1:
 # TAB 2: STATISTICS
 # ============================================================================
 with tab2:
-    df_stats = get_sample_data()
+    # Try to load from MahaRERA
+    maharera_projects_stats = fetch_maharera_projects("Pune", 500)
+    
+    if maharera_projects_stats and len(maharera_projects_stats) > 0:
+        df_stats = pd.DataFrame(maharera_projects_stats)
+        st.success(f"📊 Statistics for {len(df_stats)} MahaRERA projects")
+    else:
+        df_stats = get_sample_data()
+        st.info("📊 Showing sample data statistics")
     
     col1, col2, col3, col4 = st.columns(4)
     
@@ -931,49 +1015,81 @@ with tab2:
         st.metric("Total Projects", len(df_stats))
     
     with col2:
-        avg_price = df_stats["minPrice"].mean()
-        st.metric("Avg Min Price", format_price(int(avg_price)))
+        # Handle MahaRERA data which might not have minPrice
+        if 'minPrice' in df_stats.columns:
+            avg_price = df_stats["minPrice"].mean()
+            st.metric("Avg Min Price", format_price(int(avg_price)) if not pd.isna(avg_price) else "N/A")
+        else:
+            st.metric("Projects Loaded", len(df_stats))
     
     with col3:
-        total_units = df_stats["totalUnits"].sum()
-        st.metric("Total Units", f"{total_units:,}")
+        # Handle MahaRERA data which might have total_units
+        if 'total_units' in df_stats.columns:
+            total_units = df_stats["total_units"].sum()
+        elif 'totalUnits' in df_stats.columns:
+            total_units = df_stats["totalUnits"].sum()
+        else:
+            total_units = 0
+        st.metric("Total Units", f"{int(total_units):,}" if total_units > 0 else "N/A")
     
     with col4:
-        avg_completion = df_stats["availableUnits"].sum()
-        st.metric("Available Units", f"{avg_completion:,}")
+        if 'status' in df_stats.columns:
+            ongoing = len(df_stats[df_stats['status'].isin(['ongoing', 'ongoing_extended'])])
+            st.metric("Ongoing Projects", f"{ongoing:,}")
+        else:
+            st.metric("Projects", f"{len(df_stats):,}")
     
     st.markdown("---")
     
-    # Category breakdown
-    st.markdown("### Projects by Category")
-    category_counts = df_stats["category"].value_counts()
-    col1, col2 = st.columns(2)
-    
-    with col1:
-        st.bar_chart(category_counts)
-    
-    with col2:
-        st.dataframe(category_counts, use_container_width=True)
+    # Status breakdown
+    st.markdown("### Projects by Status")
+    # Status breakdown (from MahaRERA)
+    st.markdown("### Projects by Status")
+    if 'status' in df_stats.columns:
+        status_counts = df_stats["status"].value_counts()
+        col1, col2 = st.columns(2)
+        with col1:
+            st.bar_chart(status_counts)
+        with col2:
+            st.dataframe(status_counts, use_container_width=True)
+    else:
+        if 'category' in df_stats.columns:
+            category_counts = df_stats["category"].value_counts()
+            col1, col2 = st.columns(2)
+            with col1:
+                st.bar_chart(category_counts)
+            with col2:
+                st.dataframe(category_counts, use_container_width=True)
     
     st.markdown("---")
     
-    # Locality breakdown
-    st.markdown("### Projects by Locality")
-    locality_counts = df_stats["locality"].value_counts()
-    st.bar_chart(locality_counts)
+    # District/Locality breakdown
+    st.markdown("### Projects by District/Locality")
+    if 'taluka' in df_stats.columns:
+        locality_counts = df_stats["taluka"].value_counts().head(10)
+        st.bar_chart(locality_counts)
+    elif 'locality' in df_stats.columns:
+        locality_counts = df_stats["locality"].value_counts().head(10)
+        st.bar_chart(locality_counts)
     
     st.markdown("---")
     
-    # Price statistics
-    st.markdown("### Price Statistics")
-    price_col1, price_col2, price_col3 = st.columns(3)
-    
-    with price_col1:
-        st.metric("Min Price Range", format_price(int(df_stats["minPrice"].min())))
-    with price_col2:
-        st.metric("Max Price Range", format_price(int(df_stats["maxPrice"].max())))
-    with price_col3:
-        st.metric("Avg Price/SqFt", f"₹{df_stats['pricePerSqft'].mean():,.0f}")
+    # Price statistics (if available)
+    st.markdown("### Price Statistics (where available)")
+    if 'minPrice' in df_stats.columns:
+        price_col1, price_col2, price_col3 = st.columns(3)
+        with price_col1:
+            min_val = df_stats["minPrice"].min()
+            st.metric("Min Price Range", format_price(int(min_val)) if not pd.isna(min_val) else "N/A")
+        with price_col2:
+            max_val = df_stats["maxPrice"].max() if 'maxPrice' in df_stats.columns else df_stats["minPrice"].max()
+            st.metric("Max Price Range", format_price(int(max_val)) if not pd.isna(max_val) else "N/A")
+        with price_col3:
+            if 'pricePerSqft' in df_stats.columns:
+                avg_sqft = df_stats['pricePerSqft'].mean()
+                st.metric("Avg Price/SqFt", f"₹{avg_sqft:,.0f}" if not pd.isna(avg_sqft) else "N/A")
+            else:
+                st.metric("Projects Analyzed", len(df_stats))
 
 # ============================================================================
 # TAB 3: MAP
@@ -981,18 +1097,38 @@ with tab2:
 with tab3:
     st.markdown("### 🗺️ Project Locations")
     
-    df_map = get_sample_data()
+    # Try to load MahaRERA data
+    maharera_projects_map = fetch_maharera_projects("Pune", 300)
+    
+    if maharera_projects_map and len(maharera_projects_map) > 0:
+        df_map = pd.DataFrame(maharera_projects_map)
+        st.info(f"🗺️ Showing {len(df_map)} projects from MahaRERA")
+    else:
+        df_map = get_sample_data()
+        st.info("🗺️ Showing sample project locations")
     
     if len(df_map) > 0:
-        # Prepare map data
-        map_data = df_map[["lat", "lng", "name", "locality"]].rename(
-            columns={"lat": "latitude", "lng": "longitude"}
-        )
+        # Check which columns exist
+        if "lat" in df_map.columns and "lng" in df_map.columns:
+            # Has coordinates
+            map_data = df_map[["lat", "lng"]].rename(
+                columns={"lat": "latitude", "lng": "longitude"}
+            )
+        elif "latitude" in df_map.columns and "longitude" in df_map.columns:
+            # Different column names
+            map_data = df_map[["latitude", "longitude"]]
+        else:
+            # No coordinates - use Pune default
+            st.warning("⚠️ Location data not available in MahaRERA dataset. Using Pune center.")
+            map_data = pd.DataFrame({
+                'latitude': [18.5204],
+                'longitude': [73.8567]
+            })
         
         # Display map
         st.map(map_data, zoom=11, use_container_width=True)
         
-        st.info("💡 Zoom in/out to explore projects. Click on markers to see details.")
+        st.info("💡 Zoom in/out to explore projects.")
     else:
         st.warning("No location data available for map display.")
 
