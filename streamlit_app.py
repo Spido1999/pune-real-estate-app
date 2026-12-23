@@ -161,6 +161,9 @@ def get_sample_data() -> pd.DataFrame:
             "pricePerSqft": 8500,
             "imageUrl": "https://via.placeholder.com/400x300?text=Prestige+Lakeside",
             "source": "reale.in",
+            "createdAt": "2024-12-15T10:30:00Z",
+            "updatedAt": "2024-12-20T14:45:00Z",
+            "syncedAt": "2026-12-23T15:30:00Z",
         },
         {
             "id": "2",
@@ -184,6 +187,9 @@ def get_sample_data() -> pd.DataFrame:
             "pricePerSqft": 10000,
             "imageUrl": "https://via.placeholder.com/400x300?text=Godrej+Exquisite",
             "source": "reale.in",
+            "createdAt": "2024-12-18T09:15:00Z",
+            "updatedAt": "2024-12-21T11:20:00Z",
+            "syncedAt": "2026-12-23T15:30:00Z",
         },
         {
             "id": "3",
@@ -207,6 +213,9 @@ def get_sample_data() -> pd.DataFrame:
             "pricePerSqft": 7200,
             "imageUrl": "https://via.placeholder.com/400x300?text=Brigade+Orchards",
             "source": "reale.in",
+            "createdAt": "2024-12-10T08:00:00Z",
+            "updatedAt": "2024-12-19T16:30:00Z",
+            "syncedAt": "2026-12-23T15:30:00Z",
         },
         {
             "id": "4",
@@ -230,6 +239,9 @@ def get_sample_data() -> pd.DataFrame:
             "pricePerSqft": 9000,
             "imageUrl": "https://via.placeholder.com/400x300?text=SP+Joyville",
             "source": "reale.in",
+            "createdAt": "2024-11-20T12:00:00Z",
+            "updatedAt": "2024-12-15T18:00:00Z",
+            "syncedAt": "2026-12-23T15:30:00Z",
         },
         {
             "id": "5",
@@ -253,6 +265,9 @@ def get_sample_data() -> pd.DataFrame:
             "pricePerSqft": 9500,
             "imageUrl": "https://via.placeholder.com/400x300?text=Lodha+Meridian",
             "source": "reale.in",
+            "createdAt": "2024-12-22T07:45:00Z",
+            "updatedAt": "2024-12-22T07:45:00Z",
+            "syncedAt": "2026-12-23T15:30:00Z",
         }
     ]
     return pd.DataFrame(sample_projects)
