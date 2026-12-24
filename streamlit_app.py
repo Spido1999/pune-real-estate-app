@@ -15,8 +15,10 @@ import os
 from pathlib import Path
 from PIL import Image
 import io
-from openai import OpenAI
 import maharera_data as md
+import project_details as pdx
+import floor_plans as fp
+import ai_advisor as aa
 
 # ============================================================================
 # PAGE CONFIG & STYLING
@@ -309,118 +311,236 @@ def init_db():
     return conn
 
 # ============================================================================
-# AI & FLOOR PLAN GENERATION FUNCTIONS
+# AI CONFIG, ENRICHMENT & PROJECT DETAIL TABS
+# (logic lives in project_details.py / floor_plans.py / ai_advisor.py)
 # ============================================================================
-@st.cache_data
-def get_ai_floor_plans(project_name: str, units_count: int) -> Dict[str, str]:
-    """
-    Get AI-generated floor plans for a project.
-    This integrates with AI image generation APIs like:
-    - OpenAI DALL-E (https://openai.com/dall-e-3/)
-    - Midjourney API
-    - Stability AI API
-    
-    For now, returns mock data with floor plan descriptions.
-    Replace the API calls with actual implementations.
-    """
-    floor_plans = {
-        "1bhk": {
-            "name": "1 BHK",
-            "sqft": "500-650",
-            "rooms": "1 Bed, 1 Bath, Kitchen, Living",
-            "prompt": f"Premium 1BHK floor plan for {project_name} - modern luxury apartment layout with bedroom, bathroom, kitchen and living area, minimalist design, top view architectural drawing, 3D visualization",
-            "image_url": "https://via.placeholder.com/300x250?text=1BHK+Floor+Plan"
-        },
-        "2bhk": {
-            "name": "2 BHK",
-            "sqft": "900-1100",
-            "rooms": "2 Beds, 2 Baths, Kitchen, Living, Balcony",
-            "prompt": f"Premium 2BHK floor plan for {project_name} - luxury apartment with 2 bedrooms, 2 bathrooms, modern kitchen, spacious living area, balcony, minimalist interior design",
-            "image_url": "https://via.placeholder.com/300x250?text=2BHK+Floor+Plan"
-        },
-        "3bhk": {
-            "name": "3 BHK",
-            "sqft": "1400-1600",
-            "rooms": "3 Beds, 2 Baths, Kitchen, Living, Study, Balcony",
-            "prompt": f"Premium 3BHK floor plan for {project_name} - luxury apartment with 3 bedrooms, study room, 2 bathrooms, luxury kitchen, spacious living area, terrace design",
-            "image_url": "https://via.placeholder.com/300x250?text=3BHK+Floor+Plan"
-        },
-        "4bhk": {
-            "name": "4 BHK",
-            "sqft": "2000-2400",
-            "rooms": "4 Beds, 3 Baths, Kitchen, Living, Study, Gym, Balcony",
-            "prompt": f"Premium 4BHK floor plan for {project_name} - luxury penthouse with 4 bedrooms, study, gym, 3 bathrooms, chef's kitchen, grand living areas, expansive terrace",
-            "image_url": "https://via.placeholder.com/300x250?text=4BHK+Floor+Plan"
-        }
-    }
-    return floor_plans
-
-@st.cache_data
-def generate_ai_floor_plan_image(prompt: str, api_key: Optional[str] = None) -> Optional[str]:
-    """
-    Generate floor plan image using OpenAI DALL-E API
-    
-    Returns the image URL or None if generation fails
-    """
+def get_openai_config() -> Dict[str, Any]:
+    """OpenAI settings from Streamlit secrets ([openai] section) or OPENAI_API_KEY env var."""
     try:
-        if not api_key:
-            # Try to get from Streamlit secrets
-            api_key = st.secrets.get("openai", {}).get("api_key")
-        
-        if not api_key:
-            st.error("🔑 OpenAI API key not configured. Please add it to .streamlit/secrets.toml")
-            return None
-        
-        client = OpenAI(api_key=api_key)
-        
-        response = client.images.generate(
-            model="dall-e-3",
-            prompt=prompt,
-            size="1024x1024",
-            quality="hd",
-            n=1
-        )
-        
-        return response.data[0].url
-    except Exception as e:
-        st.error(f"❌ AI Image Generation Error: {str(e)}")
-        return None
+        cfg = dict(st.secrets.get("openai", {}))
+    except Exception:  # no secrets.toml present
+        cfg = {}
+    key = cfg.get("api_key") or os.environ.get("OPENAI_API_KEY")
+    if key and str(key).startswith("sk-your"):
+        key = None
+    image_model = cfg.get("model") or "dall-e-3"
+    return {
+        "api_key": key,
+        "image_models": tuple(dict.fromkeys([image_model, "dall-e-3", "gpt-image-1"])),
+        "chat_model": cfg.get("chat_model") or "gpt-4o-mini",
+    }
 
-def render_floor_plans(project_data: Dict) -> None:
-    """Render floor plans for a project with premium styling"""
-    floor_plans = get_ai_floor_plans(project_data.get("name", "Project"), 1)
-    
-    st.markdown("### 🏗️ Available Floor Plans")
-    
-    # Create grid of floor plans
-    cols = st.columns(len(floor_plans))
-    
-    for idx, (key, plan) in enumerate(floor_plans.items()):
-        with cols[idx]:
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
+def _official_details(project_ids: tuple) -> Dict[int, Optional[pdx.OfficialDetails]]:
+    return pdx.fetch_many_general_details(project_ids)
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False, max_entries=500)
+def _schematic_png(spec: pdx.FloorSpec, title: str) -> bytes:
+    return fp.render_schematic(spec, title)
+
+
+def _clean_row(row: pd.Series) -> Dict[str, Any]:
+    return {k: (None if isinstance(v, float) and v != v else v) for k, v in row.items()}
+
+
+VERDICT_STYLE = {"Excellent": ("#1e8449", "🏆"), "Good": ("#2874a6", "👍"),
+                 "Average": ("#b9770e", "⚖️"), "Avoid": ("#c0392b", "⛔")}
+DOC_ICONS = {"Legal": "⚖️", "Layout": "📐", "Agreement": "📝", "Brochure": "📘", "Floor plan": "🏗️"}
+AVAILABILITY = {"verified": "✅ Verified on MahaRERA", "on-portal": "🏛️ On official MahaRERA page",
+                "web-search": "🔎 Web search", "scraped": "🌐 Found on project website"}
+
+
+def render_pricing_tab(project: Dict, details: pdx.ProjectDetails, pid: str) -> None:
+    pr = details.pricing
+    estimated = pr.basis != "project"
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Price range" + (" (est.)" if estimated else ""),
+              f"{pdx.format_inr(pr.min_price)} - {pdx.format_inr(pr.max_price)}" if pr.min_price else "N/A")
+    c2.metric("Price / sqft" + (" (est.)" if estimated else ""),
+              f"₹{pr.price_per_sqft:,.0f}" if pr.price_per_sqft else "N/A")
+    if pr.total_units:
+        sold = pr.total_units - pr.available_units if pr.available_units is not None else None
+        c3.metric("Available / total units",
+                  f"{pr.available_units if pr.available_units is not None else '?'} / {pr.total_units}",
+                  f"{sold} sold" if sold is not None else None, delta_color="off")
+    else:
+        c3.metric("Available / total units", "Not published")
+    st.caption(("⚠️ " if estimated else "✅ ") + pr.basis_note)
+
+    if details.floor_specs:
+        st.dataframe(pd.DataFrame([{
+            "Configuration": s.label,
+            "Carpet area": s.area_text,
+            "Layout": s.layout_text,
+            "Price range": f"{pdx.format_inr(s.price_min)} - {pdx.format_inr(s.price_max)}" if s.price_min else "N/A",
+            "Source": "Project" if s.source == "project" else "Estimated",
+        } for s in details.floor_specs]), hide_index=True, width="stretch")
+
+    st.markdown("##### 🧮 EMI calculator")
+    options = {f"{s.label} ({pdx.format_inr(s.price_min)})": s.price_min for s in details.floor_specs if s.price_min}
+    if pr.min_price:
+        options.setdefault(f"Project entry price ({pdx.format_inr(pr.min_price)})", pr.min_price)
+    options["Custom amount"] = None
+    e1, e2 = st.columns(2)
+    with e1:
+        choice = st.selectbox("Property", list(options), key=f"emi_choice_{pid}")
+        price = options[choice]
+        if price is None:
+            price = st.number_input("Property price (₹ lakhs)", 5.0, 5000.0, 75.0, 5.0, key=f"emi_custom_{pid}") * 1e5
+        down = st.slider("Down payment %", 10, 90, 20, key=f"emi_down_{pid}")
+    with e2:
+        rate = st.slider("Interest rate % p.a.", 6.0, 14.0, 8.5, 0.05, key=f"emi_rate_{pid}")
+        years = st.slider("Tenure (years)", 5, 30, 20, key=f"emi_years_{pid}")
+    loan = price * (1 - down / 100)
+    monthly = pdx.emi(loan, rate, years)
+    total_paid = monthly * years * 12
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Monthly EMI", f"₹{monthly:,.0f}")
+    m2.metric("Loan amount", pdx.format_inr(loan))
+    m3.metric("Total interest", pdx.format_inr(total_paid - loan))
+
+
+def render_floor_plans_tab(project: Dict, details: pdx.ProjectDetails, pid: str) -> None:
+    if not details.floor_specs:
+        st.info("🏢 No residential unit mix for this project (e.g. commercial/plotted), so BHK floor plans "
+                "are not applicable.")
+        return
+    ai = get_openai_config()
+    source_note = ("from the project's published unit mix" if details.floor_specs[0].source == "project"
+                   else "estimated from typical Pune carpet areas and the local price benchmark - confirm with the builder")
+    st.caption(f"Configurations {source_note}. Schematics are drawn to scale instantly; "
+               "click 🎨 for a photoreal AI plan (DALL-E 3, cached 24h).")
+    cols = st.columns(len(details.floor_specs))
+    for col, spec in zip(cols, details.floor_specs):
+        with col:
             st.markdown(f"""
             <div class="floor-plan-card">
-                <div class="floor-plan-title">{plan['name']}</div>
-                <img src="{plan['image_url']}" width="100%" style="border-radius: 8px; margin: 10px 0;">
-                <div class="floor-plan-details">
-                    <strong>Area:</strong> {plan['sqft']} sqft<br>
-                    <strong>Layout:</strong> {plan['rooms']}
-                </div>
-            </div>
-            """, unsafe_allow_html=True)
-            
-            # Option to generate AI image
-            if st.button(f"🎨 Generate AI Image", key=f"ai_gen_{key}_{project_data.get('id')}"):
-                with st.spinner(f"Generating {plan['name']} floor plan..."):
-                    api_key = st.secrets.get("openai", {}).get("api_key")
-                    image_url = generate_ai_floor_plan_image(plan['prompt'], api_key)
-                    
-                    if image_url:
-                        st.success(f"✅ {plan['name']} floor plan generated!")
-                        st.image(image_url, caption=f"{plan['name']} - AI Generated", width=300)
-                    else:
-                        st.warning(f"Could not generate {plan['name']} floor plan. Check API configuration.")
+                <div class="floor-plan-title">{spec.label}</div>
+                <div class="floor-plan-details"><strong>{spec.area_text}</strong> carpet<br>{spec.layout_text}<br>
+                <strong>{pdx.format_inr(spec.price_min)} - {pdx.format_inr(spec.price_max)}</strong></div>
+            </div>""", unsafe_allow_html=True)
+            title = f"{project.get('name') or 'Project'} - {spec.label}"
+            png = _schematic_png(spec, title)
+            st.image(png, caption=f"{spec.label} schematic (to scale)", width="stretch")
+            st.download_button("⬇️ Schematic", png, file_name=f"{pid}_{spec.bhk}bhk_schematic.png",
+                               mime="image/png", key=f"dl_s_{pid}_{spec.bhk}", width="stretch")
 
-# ============================================================================
+            prompt = fp.build_prompt(spec, str(project.get("name") or ""), str(project.get("locality") or ""))
+            state_key = f"ai_img_{pid}_{spec.bhk}"
+            ai_png = st.session_state.get(state_key) or fp.cached_ai_image(prompt, ai["image_models"])
+            if st.button("🎨 AI floor plan", key=f"ai_gen_{pid}_{spec.bhk}", width="stretch",
+                         disabled=bool(ai_png) or not ai["api_key"],
+                         help=None if ai["api_key"] else "Add [openai] api_key to .streamlit/secrets.toml"):
+                with st.spinner(f"Generating {spec.label} plan with AI (~20s)..."):
+                    try:
+                        ai_png = fp.generate_ai_image(prompt, ai["api_key"], ai["image_models"])
+                        st.session_state[state_key] = ai_png
+                    except RuntimeError as exc:
+                        st.error(f"❌ {exc}")
+            if ai_png:
+                st.image(ai_png, caption=f"{spec.label} - AI generated", width="stretch")
+                st.download_button("⬇️ AI plan", ai_png, file_name=f"{pid}_{spec.bhk}bhk_ai.png", mime="image/png",
+                                   key=f"dl_ai_{pid}_{spec.bhk}", width="stretch")
+    if not ai["api_key"]:
+        st.caption("🔑 AI images are disabled: no OpenAI API key configured.")
+
+
+def render_documents_tab(project: Dict, details: pdx.ProjectDetails, pid: str) -> None:
+    docs = details.documents + [pdx.Document(**d) for d in st.session_state.get(f"scraped_{pid}", [])]
+    for i, doc in enumerate(docs):
+        c1, c2 = st.columns([4, 1])
+        with c1:
+            st.markdown(f"**{DOC_ICONS.get(doc.doc_type, '📄')} {doc.title}** · `{doc.doc_type}`  \n"
+                        f"{doc.description}  \n<small>{AVAILABILITY.get(doc.availability, doc.availability)}</small>",
+                        unsafe_allow_html=True)
+        with c2:
+            label = "⬇️ Download" if doc.url.lower().split("?")[0].endswith(".pdf") else "🔗 Open"
+            st.link_button(label, doc.url, width="stretch")
+    st.caption("ℹ️ MahaRERA protects document downloads with a CAPTCHA, so statutory documents open the official "
+               "project page (see its 'Documents' section). Direct PDF links come from scanning a project website.")
+
+    with st.form(f"scan_{pid}", clear_on_submit=False, border=False):
+        url = st.text_input("🌐 Scan the project / builder website for brochures & floor plan PDFs",
+                            placeholder="https://www.builder.com/project-name", key=f"scan_url_{pid}")
+        if st.form_submit_button("Scan website"):
+            if not url.strip():
+                st.warning("Enter a website URL first.")
+            else:
+                with st.spinner("Scanning website for documents..."):
+                    try:
+                        found = pdx.scrape_document_links(url)
+                    except (ValueError, requests.RequestException) as exc:
+                        st.error(f"Could not scan that site: {exc}")
+                    else:
+                        st.session_state[f"scraped_{pid}"] = [d.__dict__ for d in found]
+                        if found:
+                            st.success(f"Found {len(found)} document link(s).")
+                            st.rerun()
+                        else:
+                            st.info("No brochure / floor plan / legal PDFs found on that page.")
+
+
+def render_advisor_tab(project: Dict, details: pdx.ProjectDetails, pid: str, peers: pd.DataFrame,
+                       profile: aa.BuyerProfile) -> None:
+    ai = get_openai_config()
+    state_key = f"advisor_{pid}"
+    if st.button("🤖 Is This Best for Me?", key=f"adv_btn_{pid}", type="primary", width="stretch"):
+        with st.spinner("Analysing location, price, builder, legal status and timeline..."):
+            st.session_state[state_key] = aa.analyze(project, details, peers, profile,
+                                                     api_key=ai["api_key"], model=ai["chat_model"])
+    result: Optional[aa.AdvisorResult] = st.session_state.get(state_key)
+    if result is None:
+        st.caption("Uses your buyer profile from the sidebar (budget, BHK, possession date, purpose).")
+        return
+    color, icon = VERDICT_STYLE.get(result.rating, ("#555", "ℹ️"))
+    stars = "★" * int(result.stars) + ("½" if result.stars % 1 else "") + "☆" * (5 - int(result.stars + 0.5))
+    st.markdown(f"""
+    <div style="border-left:8px solid {color};background:#fafafa;padding:16px 20px;border-radius:10px;margin:8px 0">
+      <div style="font-size:1.6em;font-weight:700;color:{color}">{icon} {result.rating}</div>
+      <div style="font-size:1.3em;color:#d4af37">{stars} <span style="color:#333;font-size:.8em">{result.overall:.1f} / 5</span></div>
+    </div>""", unsafe_allow_html=True)
+    st.write(result.summary)
+    for f in result.factors:
+        a, b = st.columns([1, 3])
+        a.markdown(f"**{f.name}** · {f.score:.1f}/5")
+        b.progress(min(1.0, f.score / 5), text=f.summary)
+        if f.evidence:
+            b.caption(" · ".join(f.evidence))
+    p, c = st.columns(2)
+    with p:
+        st.markdown("**✅ Pros**")
+        for x in result.pros or ["-"]:
+            st.markdown(f"- {x}")
+    with c:
+        st.markdown("**⚠️ Cons**")
+        for x in result.cons or ["-"]:
+            st.markdown(f"- {x}")
+    st.markdown("**❓ Ask before you book**")
+    for q in result.questions:
+        st.markdown(f"- {q}")
+    engine = f"AI narrative by {ai['chat_model']}" if result.ai_powered else \
+        "Rule-based analysis (add an OpenAI key for an AI-written explanation)"
+    st.caption(f"{engine} · scores are rule-based and cached 24h · generated {result.generated_at}. "
+               "Not financial or legal advice - verify everything on MahaRERA.")
+
+
+def render_project_tabs(project: Dict, details: pdx.ProjectDetails, peers: pd.DataFrame,
+                        profile: aa.BuyerProfile) -> None:
+    pid = str(project.get("reraNumber") or project.get("id"))
+    for w in details.warnings:
+        st.caption(f"⚠️ {w}")
+    t_price, t_plans, t_docs, t_ai = st.tabs(["💰 Pricing", "🏗️ Floor Plans", "📄 Documents", "🤖 AI Advisor"])
+    with t_price:
+        render_pricing_tab(project, details, pid)
+    with t_plans:
+        render_floor_plans_tab(project, details, pid)
+    with t_docs:
+        render_documents_tab(project, details, pid)
+    with t_ai:
+        render_advisor_tab(project, details, pid, peers, profile)
+
 # ============================================================================
 # DATA LOADING WRAPPERS (MahaRERA portal via maharera_data.py)
 # ============================================================================
@@ -510,7 +630,7 @@ with st.sidebar.form("portal_filters"):
         "Projects to load", options=[500, 1000, 2000, 3000, 5000], value=1000, key="max_projects_filter",
         help="The portal serves up to 5,000 results per search; narrow by pincode for complete coverage.",
     )
-    st.form_submit_button("🔍 Search MahaRERA", use_container_width=True)
+    st.form_submit_button("🔍 Search MahaRERA", width="stretch")
 
 pincode_clean = pincode_input.strip()
 if pincode_clean and not (pincode_clean.isdigit() and len(pincode_clean) == 6):
@@ -525,7 +645,7 @@ search_params = md.SearchParams(
     completion_date=completion_date.isoformat() if date_mode == "Exactly on date" else "",
 )
 
-if st.sidebar.button("🔄 Refresh data now", use_container_width=True):
+if st.sidebar.button("🔄 Refresh data now", width="stretch"):
     st.cache_data.clear()
     if md.DB_PATH.exists():
         md.DB_PATH.unlink()
@@ -585,6 +705,26 @@ sort_options = {
 }
 selected_sort = st.sidebar.selectbox("Sort by", list(sort_options.keys()), key="sort_filter")
 results_per_page = st.sidebar.slider("Projects per page", 5, 50, 12, key="per_page_filter")
+
+st.sidebar.markdown("---")
+st.sidebar.markdown("### 🤖 Your buyer profile")
+with st.sidebar.expander("Used by the 'Is This Best for Me?' advisor", expanded=False):
+    budget_lakhs = st.number_input("Max budget (₹ lakhs, 0 = no limit)", 0, 10000, 0, 5, key="buyer_budget")
+    buyer_bhk = st.selectbox("Preferred configuration", ["Any", 1, 2, 3, 4],
+                             format_func=lambda b: b if b == "Any" else f"{b} BHK", key="buyer_bhk")
+    need_by = st.checkbox("I need possession by a date", key="buyer_need_by")
+    possession_date = st.date_input("Possession needed by", value=date.today() + timedelta(days=730),
+                                    key="buyer_possession", disabled=not need_by)
+    buyer_purpose = st.radio("Purpose", ["Self use", "Investment"], horizontal=True, key="buyer_purpose")
+buyer_profile = aa.BuyerProfile(
+    budget=budget_lakhs * 1e5 or None,
+    bhk=None if buyer_bhk == "Any" else int(buyer_bhk),
+    possession_by=possession_date.isoformat() if need_by else None,
+    purpose=buyer_purpose,
+)
+fetch_official = st.sidebar.toggle("Verify each listed project on MahaRERA", value=True, key="fetch_official",
+                                   help="Fetches official completion dates, delays and certificate status "
+                                        "for the projects on the current page (cached 24h).")
 
 st.sidebar.markdown("---")
 st.sidebar.markdown(f"""
@@ -670,8 +810,18 @@ with tab1:
     if len(filtered_df) == 0:
         st.warning("🔍 No projects found matching your filters. Try adjusting your search criteria!")
     else:
+        official_by_id: Dict[int, Optional[pdx.OfficialDetails]] = {}
+        if fetch_official:
+            page_ids = tuple(i for i in (pdx.project_id_from_url(u) for u in page_df["sourceUrl"]) if i)
+            if page_ids:
+                with st.spinner("Verifying projects on MahaRERA..."):
+                    official_by_id = _official_details(page_ids)
+
         # Display projects with premium cards
         for idx, project in page_df.iterrows():
+            project_dict = _clean_row(project)
+            details = pdx.build_project_details(
+                project_dict, official_by_id.get(pdx.project_id_from_url(project_dict.get("sourceUrl"))))
             st.markdown(f"""
             <div class="premium-card">
             """, unsafe_allow_html=True)
@@ -681,9 +831,9 @@ with tab1:
             
             with img_col:
                 if project.get("imageUrl"):
-                    st.image(project["imageUrl"], use_container_width=True, caption=project.get("name"))
+                    st.image(project["imageUrl"], width="stretch", caption=project.get("name"))
                 else:
-                    st.image("https://via.placeholder.com/400x300?text=No+Image", use_container_width=True)
+                    st.image("https://via.placeholder.com/400x300?text=No+Image", width="stretch")
             
             with info_col:
                 # Title and badges
@@ -714,37 +864,32 @@ with tab1:
                 </div>
                 """, unsafe_allow_html=True)
                 
-                # Price and availability (not published in the MahaRERA listing)
+                # Price and availability (published price, else labelled benchmark estimate)
                 price_col1, price_col2 = st.columns(2)
-                has_price = pd.notna(project.get('minPrice')) and project.get('minPrice')
+                pricing = details.pricing
+                est = " (est.)" if pricing.basis != "project" else ""
                 with price_col1:
-                    if has_price:
-                        st.markdown(f"""
-                        **💰 Price Range**
-                        
-                        {format_price(project.get('minPrice'))} - {format_price(project.get('maxPrice'))}
-                        
-                        **₹{project.get('pricePerSqft', 0):,.0f}/sqft**
-                        """)
+                    if pricing.min_price:
+                        ppsf = f"**₹{pricing.price_per_sqft:,.0f}/sqft{est}**" if pricing.price_per_sqft else ""
+                        st.markdown(f"**💰 Price Range{est}**\n\n"
+                                    f"{pdx.format_inr(pricing.min_price)} - {pdx.format_inr(pricing.max_price)}\n\n{ppsf}")
                     else:
                         st.markdown("**💰 Price**\n\nNot published by MahaRERA")
-                
+
                 with price_col2:
-                    if pd.notna(project.get('totalUnits')):
-                        st.markdown(f"""
-                        **🏢 Availability**
-                        
-                        {project.get('availableUnits', 0):.0f} / {project.get('totalUnits', 0):.0f} Units
-                        
-                        **⏳ Completion**: {days_until_completion(project.get('completionDate'))}
-                        """)
-                    else:
-                        st.markdown(f"**⏳ Completion**\n\n{days_until_completion(project.get('completionDate'))}")
-            
+                    official = details.official
+                    completion = (official.completion_date if official and official.completion_date
+                                  else project_dict.get("completionDate"))
+                    delay = f" · ⚠️ delayed {official.delay_months} mo" if official and official.delay_months else ""
+                    units = (f"{pricing.available_units if pricing.available_units is not None else '?'} / "
+                             f"{pricing.total_units} Units\n\n" if pricing.total_units else "")
+                    st.markdown(f"**🏢 Availability & ⏳ Completion**\n\n{units}"
+                                f"{days_until_completion(completion)}{delay}")
+
             st.markdown("---")
-            
-            # Floor plans section
-            render_floor_plans(project)
+
+            # Pricing / Floor Plans / Documents / AI Advisor
+            render_project_tabs(project_dict, details, df, buyer_profile)
             
             st.markdown("---")
             
@@ -763,6 +908,10 @@ with tab1:
                     """.format(project.get('type', 'N/A').title()), unsafe_allow_html=True)
                     st.write(f"**District**: {project.get('district', 'N/A')}")
                     st.write(f"**Expected Completion**: {project.get('completionDate', 'N/A')}")
+                    if details.official:
+                        st.write(f"**MahaRERA type**: {details.official.project_type or 'N/A'}")
+                        st.write(f"**Portal status**: {details.official.status} / {details.official.current_status}")
+                        st.write(f"**Registered on**: {details.official.registration_date or 'N/A'}")
                 
                 with detail_col2:
                     st.write(f"**Address**: {project.get('address', 'N/A')}")
@@ -776,7 +925,7 @@ with tab1:
                         st.link_button(
                             "🔗 View on MahaRERA",
                             project["sourceUrl"],
-                            use_container_width=True
+                            width="stretch"
                         )
             
             st.markdown('</div>', unsafe_allow_html=True)
@@ -819,7 +968,7 @@ with tab2:
         with col1:
             st.bar_chart(status_counts)
         with col2:
-            st.dataframe(status_counts, use_container_width=True)
+            st.dataframe(status_counts, width="stretch")
     
     st.markdown("---")
     
@@ -877,7 +1026,7 @@ with tab3:
         
         # Display map
         if len(map_data) > 0:
-            st.map(map_data, zoom=11, use_container_width=True)
+            st.map(map_data, zoom=11, width="stretch")
             st.info("💡 Zoom in/out to explore projects.")
         else:
             st.warning("No coordinates available for mapping.")
@@ -896,16 +1045,23 @@ with tab4:
     - **MahaRERA-style filters**: Pincode, project name, taluka, status, completion date
     - **Interactive Map**: Visualize projects on an interactive map
     - **24-hour cache**: Fast repeat searches, automatic fallback when the portal is down
+    - **Official verification**: Completion date, delays, certificate & lapse status from MahaRERA's public API
+    - **Pricing & EMI**: Published prices, or clearly-labelled pincode benchmark estimates, with an EMI calculator
+    - **Dynamic floor plans**: To-scale schematics per BHK + DALL-E 3 AI plans from the carpet area & room mix
+    - **Documents**: Registration certificate, layout, agreement & brochure links + website PDF scanner
+    - **AI Advisor**: "Is This Best for Me?" - location, price, builder, legal & timeline scoring with an AI explanation
     - **Mobile Responsive**: Fully optimized for all devices
     - **100% Open Source**: MIT Licensed, no vendor lock-in
     
     ### 📊 Data Source
     - **MahaRERA official portal** - maharera.maharashtra.gov.in public project search
+    - **MahaRERA public project API** - official project details (no login)
+    - **OpenAI** (optional) - DALL-E 3 floor plans and advisor narrative
     - **Leaflet + OpenStreetMap** - Maps (Free)
     
     ### 🛠️ Tech Stack
     - **Frontend**: Streamlit (Python)
-    - **Data Storage**: SQLite 24h cache
+    - **Data Storage**: SQLite 24h cache (projects, official details, AI analysis) + 24h on-disk image cache
     - **Maps**: OpenStreetMap
     
     ### 📋 Project Status

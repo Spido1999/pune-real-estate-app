@@ -49,3 +49,10 @@ Thumbs.db
 
 # Docker
 .docker/
+
+# Generated caches (AI floor plans, CA bundle)
+data/floorplans/
+data/*.pem
+
+__pycache__/
+*.pyc

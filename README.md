@@ -17,6 +17,20 @@
 - **Mobile Responsive**: Fully optimized for all devices
 - **100% Open Source**: MIT Licensed, no vendor lock-in
 
+### 🆕 Per-project tabs (Streamlit app)
+
+Each project card in `streamlit_app.py` now has four tabs:
+
+- **💰 Pricing**: price range (₹ Cr/L), ₹/sqft, a unit mix table, total vs available units and an EMI calculator. Prices the project publishes are used first. Otherwise the app shows an estimate from a locality benchmark, labelled "(est.)".
+- **📐 Floor Plans**: one plan per BHK, built from the project's carpet area or from typical carpet areas for that BHK. Each plan has a downloadable schematic. If an OpenAI key is set, it can also generate an AI floor plan image (DALL-E 3, falling back to gpt-image-1, cached for 24h).
+- **📄 Documents**: the MahaRERA registration and extension certificates, approved layout, proforma agreement and brochure. You can also scan the builder website for PDF links (the scan only follows public http(s) links).
+  - MahaRERA document downloads require a CAPTCHA login. These links therefore open the official project page.
+- **🤖 Is This Best for Me?**: an Excellent/Good/Average/Avoid rating out of 5. It scores location, price, builder track record, legal status, timeline and budget fit, using the buyer profile from the sidebar. When an OpenAI key is configured, an LLM writes the explanation; the rating itself always comes from the rules.
+
+The app checks each listed project against the MahaRERA public API for status, completion date, extensions and unit counts. Responses are cached in SQLite (`data/app_cache.db`). To enable the AI features, add `[openai] api_key` to `.streamlit/secrets.toml` (see `.streamlit/secrets.toml.example`).
+
+Modules: `project_details.py` (enrichment), `floor_plans.py`, `ai_advisor.py`, `kv_cache.py`. Run the tests with `py -m pytest -q tests`.
+
 ## 🏗️ Tech Stack
 
 ### Frontend
