@@ -19,6 +19,7 @@ import maharera_data as md
 import project_details as pdx
 import floor_plans as fp
 import ai_advisor as aa
+from document_extractor import extract_project_data
 
 # ============================================================================
 # PAGE CONFIG & STYLING
@@ -352,14 +353,29 @@ AVAILABILITY = {"verified": "✅ Verified on MahaRERA", "on-portal": "🏛️ On
                 "web-search": "🔎 Web search", "scraped": "🌐 Found on project website"}
 
 
-def render_pricing_tab(project: Dict, details: pdx.ProjectDetails, pid: str) -> None:
+def render_pricing_tab(project: Dict, details: pdx.ProjectDetails, pid: str, extracted=None) -> None:
     pr = details.pricing
-    estimated = pr.basis != "project"
+    
+    # Use extracted pricing if available and high confidence
+    if extracted and extracted.confidence >= 60 and extracted.price_min:
+        st.success("✅ Using real data extracted from project documents")
+        estimated = False
+        price_min = extracted.price_min
+        price_max = extracted.price_max or (extracted.price_min * 1.5)
+        price_per_sqft = extracted.price_per_sqft
+        source_note = f"Real data extracted (Confidence: {extracted.confidence:.0f}%)"
+    else:
+        estimated = pr.basis != "project"
+        price_min = pr.min_price
+        price_max = pr.max_price
+        price_per_sqft = pr.price_per_sqft
+        source_note = pr.basis_note
+    
     c1, c2, c3 = st.columns(3)
     c1.metric("Price range" + (" (est.)" if estimated else ""),
-              f"{pdx.format_inr(pr.min_price)} - {pdx.format_inr(pr.max_price)}" if pr.min_price else "N/A")
+              f"{pdx.format_inr(price_min)} - {pdx.format_inr(price_max)}" if price_min else "N/A")
     c2.metric("Price / sqft" + (" (est.)" if estimated else ""),
-              f"₹{pr.price_per_sqft:,.0f}" if pr.price_per_sqft else "N/A")
+              f"₹{price_per_sqft:,.0f}" if price_per_sqft else "N/A")
     if pr.total_units:
         sold = pr.total_units - pr.available_units if pr.available_units is not None else None
         c3.metric("Available / total units",
@@ -367,9 +383,21 @@ def render_pricing_tab(project: Dict, details: pdx.ProjectDetails, pid: str) -> 
                   f"{sold} sold" if sold is not None else None, delta_color="off")
     else:
         c3.metric("Available / total units", "Not published")
-    st.caption(("⚠️ " if estimated else "✅ ") + pr.basis_note)
+    st.caption(("⚠️ " if estimated else "✅ ") + source_note)
 
     if details.floor_specs:
+        # Show extracted floor units if available
+        if extracted and extracted.floor_units and extracted.confidence >= 50:
+            st.markdown("**Extracted Floor Unit Pricing:**")
+            for unit in extracted.floor_units:
+                if unit.price_min:
+                    area_text = f"{unit.carpet_area} sqft" if unit.carpet_area else "N/A"
+                    price_text = f"₹{unit.price_min:.1f}Cr"
+                    if unit.price_max:
+                        price_text += f" - ₹{unit.price_max:.1f}Cr"
+                    st.write(f"**{unit.bhk_type}BHK** ({area_text}): {price_text}")
+            st.markdown("---")
+        
         st.dataframe(pd.DataFrame([{
             "Configuration": s.label,
             "Carpet area": s.area_text,
@@ -380,8 +408,8 @@ def render_pricing_tab(project: Dict, details: pdx.ProjectDetails, pid: str) -> 
 
     st.markdown("##### 🧮 EMI calculator")
     options = {f"{s.label} ({pdx.format_inr(s.price_min)})": s.price_min for s in details.floor_specs if s.price_min}
-    if pr.min_price:
-        options.setdefault(f"Project entry price ({pdx.format_inr(pr.min_price)})", pr.min_price)
+    if price_min:
+        options.setdefault(f"Project entry price ({pdx.format_inr(price_min)})", price_min)
     options["Custom amount"] = None
     e1, e2 = st.columns(2)
     with e1:
@@ -402,23 +430,39 @@ def render_pricing_tab(project: Dict, details: pdx.ProjectDetails, pid: str) -> 
     m3.metric("Total interest", pdx.format_inr(total_paid - loan))
 
 
-def render_floor_plans_tab(project: Dict, details: pdx.ProjectDetails, pid: str) -> None:
+def render_floor_plans_tab(project: Dict, details: pdx.ProjectDetails, pid: str, extracted=None) -> None:
     if not details.floor_specs:
         st.info("🏢 No residential unit mix for this project (e.g. commercial/plotted), so BHK floor plans "
                 "are not applicable.")
         return
     ai = get_openai_config()
-    source_note = ("from the project's published unit mix" if details.floor_specs[0].source == "project"
-                   else "estimated from typical Pune carpet areas and the local price benchmark - confirm with the builder")
+    
+    # Use extracted carpet areas if high confidence
+    if extracted and extracted.confidence >= 60 and extracted.floor_units:
+        st.success(f"✅ Using real carpet areas extracted from documents (Confidence: {extracted.confidence:.0f}%)")
+        source_note = "from project documents"
+    else:
+        source_note = ("from the project's published unit mix" if details.floor_specs[0].source == "project"
+                       else "estimated from typical Pune carpet areas and the local price benchmark - confirm with the builder")
+    
     st.caption(f"Configurations {source_note}. Schematics are drawn to scale instantly; "
                "click 🎨 for a photoreal AI plan (DALL-E 3, cached 24h).")
     cols = st.columns(len(details.floor_specs))
     for col, spec in zip(cols, details.floor_specs):
         with col:
+            # Get real carpet area from extracted data if available
+            if extracted and extracted.confidence >= 60:
+                unit = extracted.get_unit_for_bhk(spec.bhk)
+                display_area = unit.carpet_area if unit and unit.carpet_area else spec.carpet_max
+                area_note = " (real)" if unit and unit.carpet_area else " (est.)"
+            else:
+                display_area = spec.carpet_max
+                area_note = ""
+            
             st.markdown(f"""
             <div class="floor-plan-card">
                 <div class="floor-plan-title">{spec.label}</div>
-                <div class="floor-plan-details"><strong>{spec.area_text}</strong> carpet<br>{spec.layout_text}<br>
+                <div class="floor-plan-details"><strong>{display_area:,} sqft{area_note}</strong> carpet<br>{spec.layout_text}<br>
                 <strong>{pdx.format_inr(spec.price_min)} - {pdx.format_inr(spec.price_max)}</strong></div>
             </div>""", unsafe_allow_html=True)
             title = f"{project.get('name') or 'Project'} - {spec.label}"
@@ -427,7 +471,8 @@ def render_floor_plans_tab(project: Dict, details: pdx.ProjectDetails, pid: str)
             st.download_button("⬇️ Schematic", png, file_name=f"{pid}_{spec.bhk}bhk_schematic.png",
                                mime="image/png", key=f"dl_s_{pid}_{spec.bhk}", width="stretch")
 
-            prompt = fp.build_prompt(spec, str(project.get("name") or ""), str(project.get("locality") or ""))
+            prompt = fp.build_prompt(spec, str(project.get("name") or ""), str(project.get("locality") or ""),
+                                   carpet_area_override=display_area)
             state_key = f"ai_img_{pid}_{spec.bhk}"
             ai_png = st.session_state.get(state_key) or fp.cached_ai_image(prompt, ai["image_models"])
             if st.button("🎨 AI floor plan", key=f"ai_gen_{pid}_{spec.bhk}", width="stretch",
@@ -531,15 +576,48 @@ def render_project_tabs(project: Dict, details: pdx.ProjectDetails, peers: pd.Da
     pid = str(project.get("reraNumber") or project.get("id"))
     for w in details.warnings:
         st.caption(f"⚠️ {w}")
+    
+    # Extract data from project documents
+    project_name = project.get("name", "Unknown")
+    with st.spinner("🔄 Extracting project data from documents..."):
+        extracted = extract_project_data(
+            project_name=project_name,
+            document_urls=[doc.url for doc in details.documents if doc.url and doc.url.endswith('.pdf')]
+        )
+    
+    # Show data confidence indicator
+    if extracted.confidence > 0:
+        confidence_col1, confidence_col2, confidence_col3 = st.columns([2, 1, 2])
+        with confidence_col1:
+            confidence_color = "🟢" if extracted.confidence >= 70 else "🟡" if extracted.confidence >= 50 else "🔴"
+            st.metric("Data Quality", f"{confidence_color} {extracted.confidence:.0f}%")
+        with confidence_col2:
+            if extracted.confidence >= 70:
+                st.success("Real data")
+            elif extracted.confidence >= 50:
+                st.info("Partial data")
+            else:
+                st.warning("Estimates")
+        with confidence_col3:
+            if extracted.error:
+                st.caption(f"⚠️ {extracted.error}")
+            elif extracted.confidence >= 70:
+                st.caption("From project documents")
+            elif extracted.floor_units:
+                st.caption("Supplementary data")
+            else:
+                st.caption("Using benchmarks")
+        st.markdown("---")
+    
     t_price, t_plans, t_docs, t_ai = st.tabs(["💰 Pricing", "🏗️ Floor Plans", "📄 Documents", "🤖 AI Advisor"])
     with t_price:
-        render_pricing_tab(project, details, pid)
+        render_pricing_tab(project, details, pid, extracted)
     with t_plans:
-        render_floor_plans_tab(project, details, pid)
+        render_floor_plans_tab(project, details, pid, extracted)
     with t_docs:
-        render_documents_tab(project, details, pid)
+        render_documents_tab(project, details, pid, extracted)
     with t_ai:
-        render_advisor_tab(project, details, pid, peers, profile)
+        render_advisor_tab(project, details, pid, peers, profile, extracted)
 
 # ============================================================================
 # DATA LOADING WRAPPERS (MahaRERA portal via maharera_data.py)
