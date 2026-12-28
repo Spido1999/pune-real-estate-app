@@ -472,8 +472,7 @@ def render_floor_plans_tab(project: Dict, details: pdx.ProjectDetails, pid: str,
             st.download_button("⬇️ Schematic", png, file_name=f"{pid}_{spec.bhk}bhk_schematic.png",
                                mime="image/png", key=f"dl_s_{pid}_{spec.bhk}", width="stretch")
 
-            prompt = fp.build_prompt(spec, str(project.get("name") or ""), str(project.get("locality") or ""),
-                                   carpet_area_override=display_area)
+            prompt = fp.build_prompt(spec, str(project.get("name") or ""), str(project.get("locality") or ""))
             state_key = f"ai_img_{pid}_{spec.bhk}"
             ai_png = st.session_state.get(state_key) or fp.cached_ai_image(prompt, ai["image_models"])
             if st.button("🎨 AI floor plan", key=f"ai_gen_{pid}_{spec.bhk}", width="stretch",
@@ -493,7 +492,7 @@ def render_floor_plans_tab(project: Dict, details: pdx.ProjectDetails, pid: str,
         st.caption("🔑 AI images are disabled: no OpenAI API key configured.")
 
 
-def render_documents_tab(project: Dict, details: pdx.ProjectDetails, pid: str) -> None:
+def render_documents_tab(project: Dict, details: pdx.ProjectDetails, pid: str, extracted=None) -> None:
     docs = details.documents + [pdx.Document(**d) for d in st.session_state.get(f"scraped_{pid}", [])]
     for i, doc in enumerate(docs):
         c1, c2 = st.columns([4, 1])
@@ -529,7 +528,7 @@ def render_documents_tab(project: Dict, details: pdx.ProjectDetails, pid: str) -
 
 
 def render_advisor_tab(project: Dict, details: pdx.ProjectDetails, pid: str, peers: pd.DataFrame,
-                       profile: aa.BuyerProfile) -> None:
+                       profile: aa.BuyerProfile, extracted=None) -> None:
     ai = get_openai_config()
     state_key = f"advisor_{pid}"
     if st.button("🤖 Is This Best for Me?", key=f"adv_btn_{pid}", type="primary", width="stretch"):
