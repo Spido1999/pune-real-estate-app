@@ -122,7 +122,6 @@ class DocumentExtractor:
     
     def __init__(self, cache_ttl_seconds: int = 7 * 24 * 60 * 60):
         """Initialize with optional cache TTL (default 7 days)."""
-        self.cache = kv_cache.KVCache()
         self.cache_ttl = cache_ttl_seconds
         self.session = None
         if HAS_REQUESTS:
@@ -137,10 +136,13 @@ class DocumentExtractor:
         cache_key = f"pdf_extract:{file_path}"
         
         # Check cache
-        cached = self.cache.get(cache_key)
+        cached = kv_cache.get("document_extractor", cache_key, ttl=self.cache_ttl)
         if cached:
             log.info(f"Cache hit for PDF {file_path}")
-            return cached
+            try:
+                return ExtractedProjectData(**cached)
+            except:
+                pass
         
         result = ExtractedProjectData(project_name=project_name, source_file=file_path)
         
@@ -160,7 +162,10 @@ class DocumentExtractor:
             log.error(f"PDF extraction failed for {file_path}: {e}")
         
         # Cache result
-        self.cache.set(cache_key, result, ttl=self.cache_ttl)
+        try:
+            kv_cache.put("document_extractor", cache_key, result.__dict__)
+        except:
+            pass
         return result
     
     def extract_from_url(self, url: str, project_name: str = "") -> ExtractedProjectData:
@@ -168,10 +173,13 @@ class DocumentExtractor:
         cache_key = f"url_extract:{url}"
         
         # Check cache
-        cached = self.cache.get(cache_key)
+        cached = kv_cache.get("document_extractor", cache_key, ttl=self.cache_ttl)
         if cached:
             log.info(f"Cache hit for URL {url}")
-            return cached
+            try:
+                return ExtractedProjectData(**cached)
+            except:
+                pass
         
         result = ExtractedProjectData(
             project_name=project_name or urlparse(url).netloc,
@@ -199,7 +207,10 @@ class DocumentExtractor:
             log.error(f"URL extraction failed for {url}: {e}")
         
         # Cache result
-        self.cache.set(cache_key, result, ttl=self.cache_ttl)
+        try:
+            kv_cache.put("document_extractor", cache_key, result.__dict__)
+        except:
+            pass
         return result
     
     def _extract_pdf_text(self, file_path: str) -> str:

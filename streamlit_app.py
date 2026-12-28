@@ -19,6 +19,7 @@ import maharera_data as md
 import project_details as pdx
 import floor_plans as fp
 import ai_advisor as aa
+import document_extractor as de
 from document_extractor import extract_project_data
 
 # ============================================================================
@@ -580,10 +581,20 @@ def render_project_tabs(project: Dict, details: pdx.ProjectDetails, peers: pd.Da
     # Extract data from project documents
     project_name = project.get("name", "Unknown")
     with st.spinner("🔄 Extracting project data from documents..."):
-        extracted = extract_project_data(
-            project_name=project_name,
-            document_urls=[doc.url for doc in details.documents if doc.url and doc.url.endswith('.pdf')]
-        )
+        try:
+            doc_urls = []
+            if details and hasattr(details, 'documents') and details.documents:
+                for doc in details.documents:
+                    if hasattr(doc, 'url') and doc.url and isinstance(doc.url, str) and doc.url.endswith('.pdf'):
+                        doc_urls.append(doc.url)
+            
+            extracted = extract_project_data(
+                project_name=project_name,
+                document_urls=doc_urls
+            )
+        except Exception as e:
+            st.error(f"Error extracting documents: {e}")
+            extracted = de.ExtractedProjectData(project_name=project_name, error=str(e))
     
     # Show data confidence indicator
     if extracted.confidence > 0:
